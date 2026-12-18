@@ -164,7 +164,7 @@ Window setup in `tauri.conf.json`:
   Scripts and styles are loaded from the bundled app; no remote code is fetched. Images in Markdown may reference local/remote URLs per `img-src`.
 - **Capabilities** (`src-tauri/capabilities/default.json`): `core:default`, `core:window:allow-set-title`, `dialog:default`, `dialog:allow-open`, scoped to window `main`.
 - **Offline by design**: fonts and assets are bundled; the app makes no network requests on its own.
-- **No editing in v0.1.0**: Source view is read-only inspection; no save/copy-to-clipboard beyond explicit user action.
+- **No editing in v0.1.x**: Source view is read-only inspection; no save/copy-to-clipboard beyond explicit user action.
 
 ## Configuration reference
 
@@ -173,7 +173,7 @@ Window setup in `tauri.conf.json`:
 | Key | Value / purpose |
 | --- | --- |
 | `productName` | `MarkFlow` (installer, app name) |
-| `version` | `0.1.0` |
+| `version` | `0.1.1` |
 | `identifier` | `com.openmd.markflow` |
 | `build.frontendDist` | `../src` — embed the static frontend |
 | `app.windows[0]` | Main window defaults (see above) |
