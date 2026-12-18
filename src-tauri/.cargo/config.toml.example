@@ -1,0 +1,16 @@
+# Optional local Cargo configuration for Windows GNU builds.
+#
+# Copy this file to src-tauri/.cargo/config.toml (ignored by git) and make sure
+# MinGW-w64 tools are on PATH, or replace the values with absolute paths:
+#
+#   linker = "C:\\path\\to\\mingw64\\bin\\x86_64-w64-mingw32-gcc.exe"
+#   ar     = "C:\\path\\to\\mingw64\\bin\\ar.exe"
+#
+# MSVC builds do not need this file. See docs/BUILDING.md.
+
+[build]
+target = "x86_64-pc-windows-gnu"
+
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc.exe"
+ar = "ar.exe"

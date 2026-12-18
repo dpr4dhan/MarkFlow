@@ -1,0 +1,7 @@
+* text=auto
+
+*.png binary
+*.ico binary
+*.woff2 binary
+*.msi binary
+*.exe binary
