@@ -4,7 +4,7 @@
 
 MarkFlow renders GitHub-flavored Markdown with local syntax highlighting, lets you inspect the raw source, and stays out of the way. The interface uses only Black, White, and neutral Gray: no gradients, glows, or chromatic accents.
 
-[Build guide](docs/BUILDING.md) · [Architecture](docs/ARCHITECTURE.md) · [Design system](docs/DESIGN.md) · [Brand style guideline](assets/markflow-style-guideline.md)
+[Build guide](docs/BUILDING.md) · [Release guide](docs/RELEASING.md) · [Architecture](docs/ARCHITECTURE.md) · [Design system](docs/DESIGN.md) · [Brand style guideline](assets/markflow-style-guideline.md)
 
 ---
 
@@ -40,6 +40,8 @@ src-tauri\target\x86_64-pc-windows-gnu\release\bundle\msi\MarkFlow_0.1.0_x64_en-
 ```
 
 (MSVC builds write to `src-tauri\target\release\bundle\msi\` instead.) Install the MSI to register shortcuts and Markdown file associations.
+
+To publish the MSI automatically on GitHub, push a `v*` tag — see [`docs/RELEASING.md`](docs/RELEASING.md) and [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml).
 
 ### Build from source
 
@@ -130,6 +132,9 @@ The brand lockup pairs the squircle **M↓** app icon with **MarkFlow** (`Mark` 
 
 ```text
 .
+├── .github/
+│   └── workflows/
+│       └── release-windows.yml      # Auto-build Windows MSI and publish releases
 ├── assets/                          # Brand sources, guideline, icon master
 │   ├── markflow-icon-source.png     # Original icon reference
 │   ├── markflow-icon-master.png     # Masked squircle icon master
@@ -138,7 +143,8 @@ The brand lockup pairs the squircle **M↓** app icon with **MarkFlow** (`Mark` 
 ├── docs/
 │   ├── ARCHITECTURE.md              # How the app works and where to extend it
 │   ├── BUILDING.md                  # Build from source on Windows, macOS, Linux
-│   └── DESIGN.md                    # Design system implementation in CSS
+│   ├── DESIGN.md                    # Design system implementation in CSS
+│   └── RELEASING.md                 # Automated GitHub Releases (Windows MSI)
 ├── src/                             # Vanilla HTML/CSS/JS frontend
 │   ├── fonts/                       # Inter Variable + JetBrains Mono (OFL)
 │   ├── app.js                       # UI state, file loading, source highlighting
