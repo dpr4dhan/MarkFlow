@@ -39,6 +39,11 @@
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l1.8 2h9.2A1.5 1.5 0 0 1 21 9.5v7A1.5 1.5 0 0 1 19.5 18h-15A1.5 1.5 0 0 1 3 16.5v-9Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
           </button>
 
+          <button class="icon-btn save-btn" id="btnSave" title="Save (Ctrl+S)" aria-label="Save" disabled>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3.5v11.5m0 0 4-4m-4 4-4-4M4.5 17v2.5h15V17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="dirty-dot" aria-hidden="true"></span>
+          </button>
+
           <button class="icon-btn" id="btnTheme" title="Toggle theme" aria-label="Toggle theme">
             <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" stroke="currentColor" stroke-width="1.6"/><path d="M12 2.75v2.1M12 19.15v2.1M4.46 4.46l1.48 1.48M18.06 18.06l1.48 1.48M2.75 12h2.1M19.15 12h2.1M4.46 19.54l1.48-1.48M18.06 5.94l1.48-1.48" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/></svg>
             <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20 14.2A8.4 8.4 0 0 1 9.8 4 8.5 8.5 0 1 0 20 14.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
@@ -75,9 +80,19 @@
               <div class="source-meta">
                 <span class="source-label">SOURCE</span>
                 <span class="source-stats" id="sourceStats"></span>
+                <div class="format-toolbar" role="toolbar" aria-label="Markdown formatting">
+                  <button type="button" class="format-btn fmt-bold" data-format="bold" title="Bold (Ctrl+B)">B</button>
+                  <button type="button" class="format-btn fmt-italic" data-format="italic" title="Italic (Ctrl+I)">I</button>
+                  <button type="button" class="format-btn" data-format="heading" title="Heading">H</button>
+                  <button type="button" class="format-btn" data-format="link" title="Link">Link</button>
+                  <button type="button" class="format-btn fmt-code" data-format="code" title="Inline code">&lt;/&gt;</button>
+                </div>
                 <button class="ghost-btn" id="btnCopy" title="Copy source">Copy</button>
               </div>
-              <pre class="source-pre"><code id="sourceCode" class="source-code"></code></pre>
+              <div class="source-editor">
+                <pre class="source-pre" id="sourceHighlight" aria-hidden="true"><code id="sourceCode" class="source-code"></code></pre>
+                <textarea class="source-input" id="sourceInput" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" wrap="off" aria-label="Markdown source editor"></textarea>
+              </div>
             </section>
           </div>
         </div>
@@ -88,6 +103,7 @@
         <span id="statusRight" class="status-right"></span>
       </footer>
 
+      <input type="file" id="browserFileInput" class="hidden" accept=".md,.markdown,.mdown,.mkd,.mkdn,.mdx,.txt,text/markdown,text/plain" />
       <div class="drop-overlay" id="dropOverlay" aria-hidden="true">
         <div class="drop-card">
           <p class="drop-title">Drop to open</p>

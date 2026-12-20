@@ -2,11 +2,18 @@
   "use strict";
 
   const state = {
+    hasDocument: false,
     path: null,
     name: null,
-    raw: "",
+    raw: "", // internal source of truth, always LF-normalized
+    savedRaw: "", // last loaded/saved content (LF-normalized)
     html: "",
     view: "preview", // "preview" | "source"
+    eol: "\n", // line ending restored when writing to disk
+    untitled: false,
+    activeBlock: null,
+    blockCommitPromise: null,
+    committingBlock: false,
   };
 
   // ---------- Elements ----------
@@ -19,17 +26,21 @@
     docHeader: document.getElementById("docHeader"),
     preview: document.getElementById("preview"),
     sourceView: document.getElementById("sourceView"),
+    sourceHighlight: document.getElementById("sourceHighlight"),
     sourceCode: document.getElementById("sourceCode"),
+    sourceInput: document.getElementById("sourceInput"),
     sourceStats: document.getElementById("sourceStats"),
     btnPreview: document.getElementById("btnPreview"),
     btnSource: document.getElementById("btnSource"),
     btnOpen: document.getElementById("btnOpen"),
-    btnOpenEmpty: document.getElementById("btnOpenEmpty"),
+    btnSave: document.getElementById("btnSave"),
     btnTheme: document.getElementById("btnTheme"),
     btnCopy: document.getElementById("btnCopy"),
+    browserFileInput: document.getElementById("browserFileInput"),
     statusLeft: document.getElementById("statusLeft"),
     statusRight: document.getElementById("statusRight"),
     dropOverlay: document.getElementById("dropOverlay"),
+    main: document.querySelector(".main"),
   };
 
   // ---------- Tauri bridge ----------
@@ -47,13 +58,14 @@
     return () => {};
   }
 
-  function getDialog() {
-    // Tauri v2 plugin-dialog JS API
-    if (window.__TAURI__ && window.__TAURI__.dialog) return window.__TAURI__.dialog;
-    return null;
+  // ---------- Utilities ----------
+  function errorMessage(err) {
+    if (!err) return "Unknown error";
+    if (typeof err === "string") return err;
+    if (err.message) return err.message;
+    try { return JSON.stringify(err); } catch (_) { return String(err); }
   }
 
-  // ---------- Utilities ----------
   function escapeHtml(text) {
     return String(text)
       .replace(/&/g, "&amp;")
@@ -71,6 +83,7 @@
 
   function setStatus(message, tone) {
     el.statusLeft.textContent = message;
+    el.statusLeft.title = message;
     el.statusLeft.style.color = tone === "error" ? "var(--ink)" : "";
   }
 
@@ -91,6 +104,39 @@
   function titleFromPath(path, name) {
     const base = name || basename(path) || "Untitled";
     return base.replace(/\.(md|markdown|mdown|mkd|mkdn|mdx|txt)$/i, "");
+  }
+
+  function normalizeNewlines(text) {
+    const s = String(text || "");
+    const crlf = (s.match(/\r\n/g) || []).length;
+    const lf = (s.match(/\n/g) || []).length - crlf;
+    const cr = (s.match(/\r(?!\n)/g) || []).length;
+    let eol = "\n";
+    if (crlf > 0 && crlf >= lf && crlf >= cr) eol = "\r\n";
+    else if (cr > 0 && cr > lf && cr > crlf) eol = "\r";
+    return { normalized: s.replace(/\r\n|\r/g, "\n"), eol };
+  }
+
+  function serializeEol(text, eol) {
+    return eol === "\n" ? text : text.replace(/\n/g, eol);
+  }
+
+  function ensureMarkdownExtension(path) {
+    const base = basename(path);
+    if (!base) return path;
+    if (/\.[^./\\]+$/.test(base)) return path;
+    return path + ".md";
+  }
+
+  function editorHasPendingChanges(editor) {
+    return !!editor && editor.textarea.value !== editor.originalText;
+  }
+
+  function isDirty() {
+    return state.hasDocument && (
+      state.raw !== state.savedRaw ||
+      (state.activeBlock && editorHasPendingChanges(state.activeBlock))
+    );
   }
 
   // ---------- Theme ----------
@@ -124,7 +170,7 @@
 
   // ---------- Markdown source highlighting (lightweight, for raw view) ----------
   function highlightMarkdownSource(source) {
-    const lines = String(source).split(/\r\n|\r|\n/);
+    const lines = String(source).split("\n");
     let inFence = false;
     let fenceChar = null;
 
@@ -170,7 +216,7 @@
       if (cls) {
         return '<span class="source-line ' + cls + '">' + escaped + "</span>";
       }
-      // Inline link tinting (lightweight) while keeping the line safe.
+      // Inline link tinting while keeping the line safe.
       const withLinks = escaped.replace(
         /(\[[^\]]+\]\()([^)]+)(\))/g,
         '$1<span class="md-tok-link">$2</span>$3'
@@ -181,16 +227,124 @@
     return out.join("");
   }
 
-  // ---------- Rendering ----------
-  function showEmpty() {
-    document.title = "MarkFlow";
-    el.docHeader.classList.add("hidden");
-    el.fileName.textContent = "No file open";
-    el.fileName.title = "No file open";
-    el.filePath.textContent = "";
-    el.statusRight.textContent = "";
-    el.preview.classList.add("is-empty");
-    el.preview.innerHTML = `
+  function syncSourceScroll() {
+    el.sourceHighlight.scrollTop = el.sourceInput.scrollTop;
+    el.sourceHighlight.scrollLeft = el.sourceInput.scrollLeft;
+  }
+
+  // ---------- Dirty / header / stats UI ----------
+  let lastDirtyFlag = false;
+
+  function updateDirtyUi() {
+    const dirty = isDirty();
+    el.app.classList.toggle("is-dirty", dirty);
+    el.btnSave.classList.toggle("is-dirty", dirty);
+    el.fileName.classList.toggle("is-dirty", dirty);
+    el.btnSave.disabled = !state.hasDocument;
+    if (state.hasDocument) {
+      document.title = `${dirty ? "• " : ""}${state.name || "Untitled.md"} — MarkFlow`;
+    }
+    if (lastDirtyFlag !== dirty) {
+      lastDirtyFlag = dirty;
+      if (hasTauri()) invoke("set_dirty", { dirty }).catch(() => {});
+    }
+  }
+
+  function updateHeaderUi() {
+    if (!state.hasDocument) return;
+    const unsaved = state.untitled && !state.path;
+    const title = titleFromPath(state.path, state.name) || "Untitled";
+    el.docTitle.textContent = title;
+    el.docSubtitle.textContent = unsaved ? "Unsaved document" : (state.path || "");
+    el.fileName.textContent = state.name || "Untitled.md";
+    el.fileName.title = state.path || state.name || "Untitled.md";
+    el.filePath.textContent = unsaved ? "Unsaved" : (state.path || "");
+    el.docHeader.classList.remove("hidden");
+  }
+
+  function updateStats() {
+    if (!state.hasDocument) {
+      el.statusRight.textContent = "";
+      el.sourceStats.textContent = "";
+      return;
+    }
+    const stats = countStats(state.raw);
+    el.statusRight.textContent = `${stats.lines} lines · ${stats.words} words`;
+    el.sourceStats.textContent = formatStats(state.raw);
+  }
+
+  function applyRawToEditorViews(newRaw) {
+    state.raw = newRaw;
+    if (el.sourceInput.value !== newRaw) el.sourceInput.value = newRaw;
+    el.sourceCode.innerHTML = highlightMarkdownSource(newRaw);
+    syncSourceScroll();
+    updateStats();
+    updateDirtyUi();
+  }
+
+  // ---------- Preview rendering pipeline ----------
+  let previewRenderSeq = 0;
+  let previewRenderTimer = null;
+
+  function previewMarkup(html) {
+    if (!state.hasDocument) return "";
+    if (!html || !html.trim()) {
+      return `<div class="empty-draft" id="emptyDraft" role="button" tabindex="0" title="Click to edit">
+        <span class="empty-draft-title">This document is empty.</span>
+        <span class="empty-draft-hint">Click to start writing Markdown</span>
+      </div>`;
+    }
+    return html;
+  }
+
+  async function renderHtmlFor(raw) {
+    if (hasTauri()) return invoke("render_markdown_source", { source: raw });
+    return basicMarkdownToHtml(raw);
+  }
+
+  async function renderNow() {
+    const seq = ++previewRenderSeq;
+    if (previewRenderTimer) {
+      clearTimeout(previewRenderTimer);
+      previewRenderTimer = null;
+    }
+    const raw = state.raw;
+    try {
+      const html = await renderHtmlFor(raw);
+      if (seq !== previewRenderSeq) return false;
+      state.html = html;
+      if (!state.activeBlock) {
+        el.preview.classList.remove("is-empty");
+        el.preview.innerHTML = previewMarkup(html);
+      }
+      return true;
+    } catch (err) {
+      if (seq === previewRenderSeq) {
+        setStatus(`Preview failed: ${errorMessage(err)}`, "error");
+      }
+      return false;
+    }
+  }
+
+  function scheduleRender(delay = 140) {
+    if (previewRenderTimer) clearTimeout(previewRenderTimer);
+    previewRenderTimer = setTimeout(() => {
+      previewRenderTimer = null;
+      renderNow();
+    }, delay);
+  }
+
+  async function openExternalLink(href) {
+    const shell = window.__TAURI__ && window.__TAURI__.shell;
+    if (shell && typeof shell.open === "function") {
+      try { await shell.open(href); return; } catch (_) { /* fall through */ }
+    }
+    window.open(href, "_blank", "noopener,noreferrer");
+  }
+
+  // ---------- Document lifecycle ----------
+  function welcomeMarkup() {
+    return `
       <div class="empty-state" id="emptyState">
         <div class="brand-lockup" aria-label="MarkFlow — Markdown Editor and Viewer">
           <img class="lockup-icon" src="icon.png" alt="" width="86" height="86" />
@@ -200,91 +354,14 @@
           </div>
         </div>
         <div class="empty-rule"></div>
-        <h2>Open a Markdown file</h2>
-        <p>Drop a <code>.md</code> file anywhere, or press <span class="kbd">Ctrl</span> <span class="kbd">O</span>.</p>
+        <h2>Open or create a Markdown file</h2>
+        <p>Drop a <code>.md</code> file anywhere, press <span class="kbd">Ctrl</span> <span class="kbd">O</span>, or start a new one with <span class="kbd">Ctrl</span> <span class="kbd">N</span>.</p>
         <button class="primary-btn" id="btnOpenEmpty">Open file</button>
       </div>`;
-    const btn = document.getElementById("btnOpenEmpty");
-    if (btn) btn.addEventListener("click", openFilePicker);
-    setStatus("Ready", "ok");
   }
 
-  function renderDocument(doc) {
-    state.path = doc.path || null;
-    state.name = doc.name || basename(doc.path);
-    state.raw = doc.raw || "";
-    state.html = doc.html || "";
-
-    const title = titleFromPath(state.path, state.name);
-    el.docTitle.textContent = title || "Untitled";
-    el.docSubtitle.textContent = state.path || "Local file";
-    el.fileName.textContent = state.name || "Untitled";
-    el.fileName.title = state.path || state.name || "Untitled";
-    el.filePath.textContent = state.path || "";
-    el.docHeader.classList.remove("hidden");
-
-    // Preview
-    el.preview.classList.remove("is-empty");
-    el.preview.innerHTML = state.html && state.html.trim()
-      ? state.html
-      : '<p class="empty-note">This document is empty.</p>';
-
-    // Source
-    el.sourceCode.innerHTML = highlightMarkdownSource(state.raw);
-    el.sourceStats.textContent = formatStats(state.raw);
-
-    // Status / title
-    const stats = countStats(state.raw);
-    el.statusRight.textContent = `${stats.lines} lines · ${stats.words} words`;
-    document.title = `${state.name} — MarkFlow`;
-    setView(state.view);
-
-    // Ensure links inside preview open in system browser when possible
-    wirePreviewLinks();
-  }
-
-  function wirePreviewLinks() {
-    const links = el.preview.querySelectorAll("a[href]");
-    links.forEach((a) => {
-      a.addEventListener("click", async (ev) => {
-        const href = a.getAttribute("href");
-        if (!href) return;
-        // Allow in-page anchors
-        if (href.startsWith("#")) return;
-        // External or absolute links: open via system shell if available
-        ev.preventDefault();
-        const shell = window.__TAURI__ && window.__TAURI__.shell;
-        if (shell && typeof shell.open === "function") {
-          try { await shell.open(href); return; } catch (_) { /* fall through */ }
-        }
-        // Fallback: open in a new window/tab (webview may handle it)
-        window.open(href, "_blank", "noopener,noreferrer");
-      });
-    });
-  }
-
-  function setView(view) {
-    state.view = view === "source" ? "source" : "preview";
-    const isPreview = state.view === "preview";
-
-    el.preview.classList.toggle("hidden", !isPreview);
-    el.sourceView.classList.toggle("hidden", isPreview);
-
-    el.btnPreview.classList.toggle("active", isPreview);
-    el.btnSource.classList.toggle("active", !isPreview);
-
-    setStatus(isPreview ? "Preview" : "Source", "ok");
-  }
-
-  function showError(message, detail) {
-    document.title = "MarkFlow";
-    el.docHeader.classList.add("hidden");
-    el.fileName.textContent = "No file open";
-    el.fileName.title = "No file open";
-    el.filePath.textContent = "";
-    el.statusRight.textContent = "";
-    el.preview.classList.add("is-empty");
-    el.preview.innerHTML = `
+  function errorMarkup(message, detail) {
+    return `
       <div class="empty-state is-error">
         <div class="error-mark">
           <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -296,55 +373,138 @@
         ${detail ? `<p class="error-detail">${escapeHtml(detail)}</p>` : ""}
         <button class="primary-btn" id="btnOpenError">Open another file</button>
       </div>`;
-    const btn = document.getElementById("btnOpenError");
-    if (btn) btn.addEventListener("click", openFilePicker);
-    el.sourceCode.textContent = "";
+  }
+
+  function resetDocumentState() {
+    if (previewRenderTimer) {
+      clearTimeout(previewRenderTimer);
+      previewRenderTimer = null;
+    }
+    previewRenderSeq++;
+    state.hasDocument = false;
+    state.path = null;
+    state.name = null;
+    state.raw = "";
+    state.savedRaw = "";
+    state.html = "";
+    state.eol = "\n";
+    state.untitled = false;
+    state.activeBlock = null;
+    state.committingBlock = false;
+  }
+
+  function renderDocument(doc, { untitled = false } = {}) {
+    if (state.activeBlock) cancelActiveBlock(false);
+    if (previewRenderTimer) {
+      clearTimeout(previewRenderTimer);
+      previewRenderTimer = null;
+    }
+    previewRenderSeq++;
+
+    const { normalized, eol } = normalizeNewlines(doc.raw || "");
+    state.hasDocument = true;
+    state.path = doc.path || null;
+    state.untitled = !!untitled || !doc.path;
+    state.name = doc.name || basename(doc.path) || (state.untitled ? "Untitled.md" : "Untitled");
+    if (state.untitled) state.name = doc.name || "Untitled.md";
+    state.eol = state.untitled ? "\n" : eol;
+    state.raw = normalized;
+    state.savedRaw = normalized;
+    state.html = doc.html || "";
+    state.activeBlock = null;
+    state.committingBlock = false;
+
+    el.preview.classList.remove("is-empty");
+    el.preview.innerHTML = previewMarkup(state.html);
+    el.sourceInput.value = state.raw;
+    el.sourceCode.innerHTML = highlightMarkdownSource(state.raw);
+    el.sourceInput.scrollTop = 0;
+    el.sourceInput.scrollLeft = 0;
+    syncSourceScroll();
+
+    updateHeaderUi();
+    updateStats();
+    updateDirtyUi();
+    setView(state.view, { force: true, focus: false });
+    setStatus(state.untitled ? "New document" : "Ready", "ok");
+  }
+
+  function showEmpty() {
+    if (state.activeBlock) cancelActiveBlock(false);
+    resetDocumentState();
+    document.title = "MarkFlow";
+    el.docHeader.classList.add("hidden");
+    el.fileName.textContent = "No file open";
+    el.fileName.title = "No file open";
+    el.filePath.textContent = "";
+    el.statusRight.textContent = "";
+    el.sourceInput.value = "";
+    el.sourceCode.innerHTML = "";
     el.sourceStats.textContent = "";
-    setView("preview");
+    el.preview.classList.add("is-empty");
+    el.preview.innerHTML = welcomeMarkup();
+    updateDirtyUi();
+    setView("preview", { force: true, focus: false });
+    setStatus("Ready", "ok");
+  }
+
+  function showError(message, detail) {
+    resetDocumentState();
+    document.title = "MarkFlow";
+    el.docHeader.classList.add("hidden");
+    el.fileName.textContent = "No file open";
+    el.fileName.title = "No file open";
+    el.filePath.textContent = "";
+    el.statusRight.textContent = "";
+    el.sourceInput.value = "";
+    el.sourceCode.innerHTML = "";
+    el.sourceStats.textContent = "";
+    el.preview.classList.add("is-empty");
+    el.preview.innerHTML = errorMarkup(message, detail);
+    updateDirtyUi();
+    setView("preview", { force: true, focus: false });
     setStatus("Error", "error");
+  }
+
+  function setView(view, { force = false, focus = false } = {}) {
+    const next = view === "source" ? "source" : "preview";
+    if (!force) {
+      if (state.view === "preview" && next === "source") {
+        // Commit any in-progress preview block edit before leaving Preview.
+        commitActiveBlock();
+      } else if (state.view === "source" && next === "preview") {
+        renderNow();
+      }
+    }
+    state.view = next;
+    const isPreview = next === "preview";
+    el.preview.classList.toggle("hidden", !isPreview);
+    el.sourceView.classList.toggle("hidden", isPreview);
+    el.btnPreview.classList.toggle("active", isPreview);
+    el.btnSource.classList.toggle("active", !isPreview);
+    if (!isPreview) syncSourceScroll();
+    if (state.hasDocument) {
+      setStatus(isPreview ? "Preview" : "Source", "ok");
+    }
+    if (focus && !isPreview && state.hasDocument) {
+      el.sourceInput.focus();
+    }
   }
 
   // ---------- Open / load ----------
   async function loadPath(path) {
-    if (!path) return;
+    if (!path) return false;
     setStatus("Opening…", "ok");
     try {
       const doc = await invoke("open_markdown", { path });
       renderDocument(doc);
+      return true;
     } catch (err) {
-      const msg = typeof err === "string" ? err : (err && err.message) ? err.message : String(err);
+      const msg = errorMessage(err);
       console.error("Failed to open file:", err);
       showError(msg, path);
+      return false;
     }
-  }
-
-  async function openFilePicker() {
-    // Prefer the Tauri dialog plugin (works without menu)
-    const dialog = getDialog();
-    if (dialog && typeof dialog.open === "function") {
-      try {
-        const selected = await dialog.open({
-          multiple: false,
-          directory: false,
-          filters: [
-            { name: "Markdown", extensions: ["md", "markdown", "mdown", "mkd", "mkdn", "mdx", "txt"] },
-            { name: "All files", extensions: ["*"] },
-          ],
-        });
-        if (!selected) return;
-        const path = Array.isArray(selected) ? selected[0] : selected;
-        // plugin-dialog may return string or an object depending on version
-        const resolved = typeof path === "string" ? path : (path && path.path) ? path.path : null;
-        if (resolved) await loadPath(resolved);
-        return;
-      } catch (err) {
-        console.warn("Dialog open failed, falling back to menu event:", err);
-      }
-    }
-
-    // Fallback: ask the backend to show its native picker via menu event path.
-    // (No-op in browser preview; in Tauri the menu still works.)
-    setStatus("Use File → Open…", "ok");
   }
 
   async function loadLaunchDocument() {
@@ -355,57 +515,760 @@
         return true;
       }
     } catch (err) {
-      // No Tauri / no launch doc — ignore.
       console.debug("No launch document:", err);
     }
     return false;
   }
 
+  async function confirmDiscardIfDirty() {
+    if (!isDirty()) return true;
+    if (hasTauri()) {
+      try {
+        return !!(await invoke("confirm_discard"));
+      } catch (err) {
+        console.error("Discard confirmation failed:", err);
+        return false;
+      }
+    }
+    return window.confirm("You have unsaved changes. Discard them and continue?");
+  }
+
+  async function openFilePicker() {
+    await commitActiveBlock();
+    if (!(await confirmDiscardIfDirty())) return;
+    if (hasTauri()) {
+      try {
+        const path = await invoke("pick_open_file");
+        if (path) await loadPath(path);
+      } catch (err) {
+        setStatus(`Open failed: ${errorMessage(err)}`, "error");
+      }
+      return;
+    }
+    if (el.browserFileInput) {
+      browserFilePickerConfirmed = true;
+      el.browserFileInput.value = "";
+      el.browserFileInput.click();
+    }
+  }
+
+  async function handleOpenRequested(path) {
+    await commitActiveBlock();
+    if (!(await confirmDiscardIfDirty())) return;
+    await loadPath(path);
+  }
+
+  // ---------- Save / Save As / New ----------
+  function saveBrowserDownload() {
+    try {
+      const contents = serializeEol(state.raw, state.eol);
+      const blob = new Blob([contents], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = state.name || "Untitled.md";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      state.savedRaw = state.raw;
+      updateDirtyUi();
+      setStatus("Downloaded", "ok");
+      return true;
+    } catch (err) {
+      setStatus(`Save failed: ${errorMessage(err)}`, "error");
+      return false;
+    }
+  }
+
+  let saving = false;
+
+  async function saveToPath(path) {
+    saving = true;
+    const snapshot = state.raw;
+    const eol = state.eol;
+    try {
+      setStatus("Saving…", "ok");
+      await invoke("save_markdown", { path, contents: serializeEol(snapshot, eol) });
+      state.savedRaw = snapshot;
+      state.path = path;
+      state.name = basename(path) || state.name;
+      state.untitled = false;
+      updateHeaderUi();
+      updateDirtyUi();
+      setStatus("Saved", "ok");
+      return true;
+    } catch (err) {
+      const msg = errorMessage(err);
+      setStatus(`Save failed: ${msg}`, "error");
+      return false;
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function saveDocumentAsInternal() {
+    let chosen;
+    try {
+      chosen = await invoke("pick_save_file", { defaultName: state.name || "Untitled.md" });
+    } catch (err) {
+      setStatus(`Save failed: ${errorMessage(err)}`, "error");
+      return false;
+    }
+    if (!chosen) return false;
+    return saveToPath(ensureMarkdownExtension(chosen));
+  }
+
+  async function saveDocument() {
+    if (saving) return false;
+    await commitActiveBlock();
+    if (!state.hasDocument) return false;
+    if (!hasTauri()) return saveBrowserDownload();
+    if (state.path && !state.untitled) return saveToPath(state.path);
+    return saveDocumentAsInternal();
+  }
+
+  async function saveDocumentAs() {
+    if (saving) return false;
+    await commitActiveBlock();
+    if (!state.hasDocument) return false;
+    if (!hasTauri()) return saveBrowserDownload();
+    return saveDocumentAsInternal();
+  }
+
+  async function newDocument() {
+    await commitActiveBlock();
+    if (!(await confirmDiscardIfDirty())) return;
+    renderDocument({ path: null, name: "Untitled.md", raw: "", html: "" }, { untitled: true });
+    if (state.view === "source") el.sourceInput.focus();
+  }
+
+  // ---------- Source editor ----------
+  function handleSourceInput() {
+    applyRawToEditorViews(el.sourceInput.value);
+    scheduleRender(140);
+  }
+
+  function insertTextInto(ta, text, selectionStartOffset, selectionEndOffset) {
+    ta.focus();
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    let inserted = false;
+    try {
+      inserted = document.execCommand("insertText", false, text);
+    } catch (_) {
+      inserted = false;
+    }
+    if (!inserted) {
+      ta.setRangeText(text, start, end, "end");
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if (typeof selectionStartOffset === "number") {
+      const s = start + selectionStartOffset;
+      const e = typeof selectionEndOffset === "number" ? start + selectionEndOffset : s;
+      ta.setSelectionRange(s, e);
+    }
+  }
+
+  function applyInlineFormat(ta, before, after, placeholder) {
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    const selected = ta.value.slice(start, end);
+    const inner = selected || placeholder;
+    insertTextInto(ta, before + inner + after, before.length, before.length + inner.length);
+  }
+
+  function applyHeadingFormat(ta) {
+    ta.focus();
+    const val = ta.value;
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    const lineStart = val.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+    const nextNl = val.indexOf("\n", lineStart);
+    const lineEnd = nextNl === -1 ? val.length : nextNl;
+    const line = val.slice(lineStart, lineEnd);
+    const m = /^#{1,6}\s+/.exec(line);
+    let removeLen = 0;
+    let replacement = "## ";
+    if (m) {
+      removeLen = m[0].length;
+      replacement = "";
+    }
+    ta.setRangeText(replacement, lineStart, lineStart + removeLen, "preserve");
+    const shift = replacement.length - removeLen;
+    const adjust = (pos) => {
+      if (pos < lineStart) return pos;
+      if (pos >= lineStart + removeLen) return pos + shift;
+      return lineStart + replacement.length;
+    };
+    ta.setSelectionRange(adjust(start), adjust(end));
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  function formatMarkdown(action, ta) {
+    if (!ta) return;
+    ta.focus();
+    if (action === "bold") {
+      applyInlineFormat(ta, "**", "**", "bold text");
+    } else if (action === "italic") {
+      applyInlineFormat(ta, "*", "*", "italic text");
+    } else if (action === "code") {
+      applyInlineFormat(ta, "`", "`", "code");
+    } else if (action === "link") {
+      const selected = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+      const label = selected || "link text";
+      const text = "[" + label + "](url)";
+      const urlStart = 1 + label.length + 2;
+      insertTextInto(ta, text, urlStart, urlStart + 3);
+    } else if (action === "heading") {
+      applyHeadingFormat(ta);
+    }
+  }
+
+  function handleSourceKeydown(e) {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      insertTextInto(el.sourceInput, "  ", 2, 2);
+      return;
+    }
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey && !e.shiftKey && (e.key === "b" || e.key === "B")) {
+      e.preventDefault();
+      e.stopPropagation();
+      formatMarkdown("bold", el.sourceInput);
+    } else if (mod && !e.altKey && !e.shiftKey && (e.key === "i" || e.key === "I")) {
+      e.preventDefault();
+      e.stopPropagation();
+      formatMarkdown("italic", el.sourceInput);
+    }
+  }
+
+  async function copySource() {
+    const text = serializeEol(state.raw || "", state.eol);
+    const reset = () => { el.btnCopy.textContent = "Copy"; };
+    try {
+      await navigator.clipboard.writeText(text);
+      el.btnCopy.textContent = "Copied";
+      setTimeout(reset, 1200);
+    } catch (_) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        el.btnCopy.textContent = "Copied";
+        setTimeout(reset, 1200);
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+  }
+
+  // ---------- Preview block editing ----------
+  function parseSourcepos(str) {
+    const m = /^(\d+):(\d+)-(\d+):(\d+)$/.exec(str || "");
+    if (!m) return null;
+    return { startLine: +m[1], startCol: +m[2], endLine: +m[3], endCol: +m[4] };
+  }
+
+  function blockRangeFor(pos) {
+    const lines = state.raw.split("\n");
+    const first = Math.max(0, pos.startLine - 1);
+    let endExclusive = pos.endCol === 0 ? pos.endLine - 1 : pos.endLine;
+    endExclusive = Math.min(lines.length, Math.max(first + 1, endExclusive));
+    return {
+      first,
+      endExclusive,
+      text: lines.slice(first, endExclusive).join("\n"),
+    };
+  }
+
+  function formatToolbarMarkup() {
+    return `<div class="format-toolbar" role="toolbar" aria-label="Markdown formatting">
+      <button type="button" class="format-btn fmt-bold" data-format="bold" title="Bold (Ctrl+B)">B</button>
+      <button type="button" class="format-btn fmt-italic" data-format="italic" title="Italic (Ctrl+I)">I</button>
+      <button type="button" class="format-btn" data-format="heading" title="Heading">H</button>
+      <button type="button" class="format-btn" data-format="link" title="Link">Link</button>
+      <button type="button" class="format-btn fmt-code" data-format="code" title="Inline code">&lt;/&gt;</button>
+    </div>`;
+  }
+
+  function createBlockEditor(text, { isRoot = false } = {}) {
+    const wrapper = document.createElement("div");
+    wrapper.className = "block-editor" + (isRoot ? " is-root" : "");
+    wrapper.innerHTML = `
+      <div class="block-editor-head">
+        ${formatToolbarMarkup()}
+        <span class="block-editor-hint">Ctrl+Enter apply · Esc cancel</span>
+      </div>
+      <textarea class="block-editor-input" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" wrap="off" aria-label="Edit Markdown block"></textarea>`;
+    const textarea = wrapper.querySelector("textarea");
+    textarea.value = text;
+    return { wrapper, textarea };
+  }
+
+  function autoGrowBlock(editor) {
+    const ta = editor.textarea;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = Math.max(96, ta.scrollHeight) + "px";
+  }
+
+  function wireBlockEditor(editor) {
+    const { textarea, wrapper } = editor;
+    textarea.addEventListener("input", () => {
+      autoGrowBlock(editor);
+      updateDirtyUi();
+    });
+    textarea.addEventListener("blur", () => {
+      if (state.activeBlock === editor && !editor.cancelled && !state.committingBlock) {
+        commitActiveBlock();
+      }
+    });
+    textarea.addEventListener("keydown", (e) => {
+      if (e.key === "Tab") {
+        e.preventDefault();
+        e.stopPropagation();
+        insertTextInto(textarea, "  ", 2, 2);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelActiveBlock();
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        commitActiveBlock();
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "b" || e.key === "B")) {
+        e.preventDefault();
+        e.stopPropagation();
+        formatMarkdown("bold", textarea);
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "i" || e.key === "I")) {
+        e.preventDefault();
+        e.stopPropagation();
+        formatMarkdown("italic", textarea);
+      }
+    });
+    wrapper.addEventListener("mousedown", (e) => {
+      if (e.target === wrapper || (e.target.classList && e.target.classList.contains("block-editor-head"))) {
+        e.preventDefault();
+        textarea.focus();
+      }
+    });
+  }
+
+  function beginBlockEdit(blockEl, pos) {
+    if (state.activeBlock || state.blockCommitPromise) return;
+    const range = blockRangeFor(pos);
+    const { wrapper, textarea } = createBlockEditor(range.text);
+    blockEl.parentNode.insertBefore(wrapper, blockEl);
+    blockEl.classList.add("hidden");
+    const editor = {
+      wrapper,
+      textarea,
+      blockEl,
+      root: false,
+      range: { first: range.first, endExclusive: range.endExclusive, originalText: range.text },
+      originalText: range.text,
+      cancelled: false,
+    };
+    state.activeBlock = editor;
+    wireBlockEditor(editor);
+    autoGrowBlock(editor);
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    setStatus("Editing block", "ok");
+  }
+
+  function beginRootEdit(placeholder) {
+    if (state.activeBlock || state.blockCommitPromise) return;
+    const { wrapper, textarea } = createBlockEditor(state.raw, { isRoot: true });
+    placeholder.parentNode.insertBefore(wrapper, placeholder);
+    placeholder.classList.add("hidden");
+    const editor = {
+      wrapper,
+      textarea,
+      blockEl: placeholder,
+      root: true,
+      range: null,
+      originalText: state.raw,
+      cancelled: false,
+    };
+    state.activeBlock = editor;
+    wireBlockEditor(editor);
+    autoGrowBlock(editor);
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    setStatus("Editing block", "ok");
+  }
+
+  function cancelActiveBlock(restore = true) {
+    const editor = state.activeBlock;
+    if (!editor) return;
+    editor.cancelled = true;
+    state.activeBlock = null;
+    if (editor.wrapper && editor.wrapper.parentNode) editor.wrapper.remove();
+    if (restore && editor.blockEl) editor.blockEl.classList.remove("hidden");
+    if (restore) updateDirtyUi();
+    if (state.hasDocument) {
+      setStatus(state.view === "source" ? "Source" : "Preview", "ok");
+    }
+  }
+
+  async function doCommitBlock(editor) {
+    const { textarea, blockEl, root } = editor;
+    const newText = textarea.value;
+    let newRaw = state.raw;
+    if (root) {
+      newRaw = newText;
+    } else {
+      const lines = state.raw.split("\n");
+      const before = lines.slice(0, editor.range.first);
+      const after = lines.slice(editor.range.endExclusive);
+      newRaw = before.concat(newText.split("\n"), after).join("\n");
+    }
+
+    const index = Array.prototype.indexOf.call(el.preview.children, editor.wrapper);
+    const anchorTop = editor.wrapper.getBoundingClientRect().top - el.main.getBoundingClientRect().top;
+
+    editor.wrapper.remove();
+    blockEl.classList.remove("hidden");
+
+    if (newRaw === state.raw) {
+      updateDirtyUi();
+      setStatus(state.view === "source" ? "Source" : "Preview", "ok");
+      return true;
+    }
+
+    applyRawToEditorViews(newRaw);
+    const ok = await renderNow();
+    if (ok) {
+      const children = el.preview.children;
+      const anchor = children[Math.min(index, children.length - 1)];
+      if (anchor) {
+        const nowTop = anchor.getBoundingClientRect().top - el.main.getBoundingClientRect().top;
+        el.main.scrollTop += nowTop - anchorTop;
+      }
+      setStatus(state.view === "source" ? "Source" : "Preview", "ok");
+    }
+    return true;
+  }
+
+  async function commitActiveBlock() {
+    if (state.blockCommitPromise) {
+      await state.blockCommitPromise;
+    }
+    const editor = state.activeBlock;
+    if (!editor) return true;
+    state.activeBlock = null;
+    state.committingBlock = true;
+    const promise = doCommitBlock(editor).finally(() => {
+      state.committingBlock = false;
+      state.blockCommitPromise = null;
+    });
+    state.blockCommitPromise = promise;
+    return promise;
+  }
+
+  // ---------- Preview interactions ----------
+  function skipHref(href) {
+    return !href || href.startsWith("#");
+  }
+
+  function handlePreviewClick(e) {
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target) return;
+
+    // Formatting buttons live inside the block editor (and preview); handled by
+    // the document-level format click listener.
+    if (target.closest("[data-format]")) return;
+
+    if (target.closest("#btnOpenEmpty, #btnOpenError")) {
+      e.preventDefault();
+      openFilePicker();
+      return;
+    }
+
+    const link = target.closest("a[href]");
+    if (link) {
+      const href = link.getAttribute("href");
+      if (skipHref(href)) return;
+      e.preventDefault();
+      openExternalLink(href);
+      return;
+    }
+
+    if (!state.hasDocument) return;
+    if (state.activeBlock) return; // clicks in the editor are handled by its own controls/blur
+    if (state.committingBlock || state.blockCommitPromise) return;
+
+    const draft = target.closest(".empty-draft");
+    if (draft) {
+      e.preventDefault();
+      beginRootEdit(draft);
+      return;
+    }
+
+    const checkbox = target.closest('input[type="checkbox"]');
+    if (checkbox) {
+      // Preview checkboxes are read-only; undo the toggle and edit the source block.
+      checkbox.checked = !checkbox.checked;
+    }
+
+    let blockEl = target.closest("[data-sourcepos]");
+    while (blockEl && blockEl.parentElement !== el.preview) {
+      blockEl = blockEl.parentElement ? blockEl.parentElement.closest("[data-sourcepos]") : null;
+    }
+    if (!blockEl) return;
+    const pos = parseSourcepos(blockEl.getAttribute("data-sourcepos"));
+    if (!pos) return;
+    e.preventDefault();
+    beginBlockEdit(blockEl, pos);
+  }
+
+  function handlePreviewKeydown(e) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target) return;
+    const draft = target.closest(".empty-draft");
+    if (!draft) return;
+    e.preventDefault();
+    beginRootEdit(draft);
+  }
+
+  function getFormatTarget(btn) {
+    const editor = btn.closest(".block-editor");
+    if (editor) return editor.querySelector(".block-editor-input");
+    if (btn.closest("#sourceView")) return el.sourceInput;
+    return null;
+  }
+
+  // ---------- Browser fallback ----------\n  let browserFilePickerConfirmed = false;
+  function fallbackInline(text) {
+    let s = escapeHtml(text);
+    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    s = s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/\*(.+?)\*/g, "<em>$1</em>");
+    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+    return s;
+  }
+
+  function fallbackBlockStart(line) {
+    return /^\s{0,3}(#{1,6}\s+|```|~~~|>\s?|[-*+]\s+|\d+\.\s+|((\*\s*){3,}|(-\s*){3,}|(_\s*){3,})\s*$)/.test(line);
+  }
+
+  function basicMarkdownToHtml(md) {
+    // Small browser-only fallback renderer (not the real comrak pipeline).
+    // Emits data-sourcepos so click-to-edit still works in Preview.
+    const lines = String(md).split(/\r\n|\r|\n/);
+    const out = [];
+    let i = 0;
+    const pos = (from, to) => `data-sourcepos="${from + 1}:1-${to + 1}:1"`;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) { i++; continue; }
+
+      const fence = /^\s{0,3}(```+|~~~+)/.exec(line);
+      if (fence) {
+        const marker = fence[1][0];
+        let j = i + 1;
+        while (j < lines.length && !new RegExp("^\\s{0,3}" + marker + "{3,}\\s*$").test(lines[j])) j++;
+        const closed = j < lines.length;
+        const end = closed ? j : lines.length - 1;
+        const code = lines.slice(i + 1, closed ? j : lines.length).join("\n");
+        out.push(`<pre ${pos(i, end)}><code>${escapeHtml(code)}</code></pre>`);
+        i = end + 1;
+        continue;
+      }
+
+      const heading = /^\s{0,3}(#{1,6})\s+(.*)$/.exec(line);
+      if (heading) {
+        const level = heading[1].length;
+        out.push(`<h${level} ${pos(i, i)}>${fallbackInline(heading[2])}</h${level}>`);
+        i++;
+        continue;
+      }
+
+      if (/^\s{0,3}((\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$/.test(line)) {
+        out.push(`<hr ${pos(i, i)} />`);
+        i++;
+        continue;
+      }
+
+      const quote = /^\s{0,3}>\s?/.exec(line);
+      if (quote) {
+        let j = i;
+        const parts = [];
+        while (j < lines.length && /^\s{0,3}>\s?/.test(lines[j])) {
+          parts.push(fallbackInline(lines[j].replace(/^\s{0,3}>\s?/, "")));
+          j++;
+        }
+        out.push(`<blockquote ${pos(i, j - 1)}><p>${parts.join("<br>")}</p></blockquote>`);
+        i = j;
+        continue;
+      }
+
+      const listItem = /^\s{0,3}([-*+]|\d+\.)\s+/.exec(line);
+      if (listItem) {
+        const ordered = /\d/.test(listItem[1]);
+        const tag = ordered ? "ol" : "ul";
+        let j = i;
+        const items = [];
+        const itemRe = ordered ? /^\s{0,3}\d+\.\s+(.*)$/ : /^\s{0,3}[-*+]\s+(.*)$/;
+        while (j < lines.length) {
+          const m = itemRe.exec(lines[j]);
+          if (!m) break;
+          const task = /^\[([ xX])\]\s+(.*)$/.exec(m[1]);
+          if (task) {
+            const checked = task[1].toLowerCase() === "x" ? " checked" : "";
+            items.push(`<li class="task-list-item"><input type="checkbox" disabled${checked} /> ${fallbackInline(task[2])}</li>`);
+          } else {
+            items.push(`<li>${fallbackInline(m[1])}</li>`);
+          }
+          j++;
+        }
+        const listClass = items.some((item) => item.includes("task-list-item")) ? ' class="contains-task-list"' : "";
+        out.push(`<${tag}${listClass} ${pos(i, j - 1)}>${items.join("")}</${tag}>`);
+        i = j;
+        continue;
+      }
+
+      // Table-ish group: consecutive pipe lines
+      if (line.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-+/.test(lines[i + 1])) {
+        let j = i;
+        while (j < lines.length && lines[j].includes("|") && lines[j].trim()) j++;
+        const rows = lines.slice(i, j).filter((r) => !/^\s*\|?\s*:?-+/.test(r));
+        const cells = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+        const head = cells(rows[0] || "");
+        const body = rows.slice(1);
+        const html = `<table ${pos(i, j - 1)}><thead><tr>${head.map((c) => `<th>${fallbackInline(c)}</th>`).join("")}</tr></thead><tbody>${body.map((r) => `<tr>${cells(r).map((c) => `<td>${fallbackInline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+        out.push(html);
+        i = j;
+        continue;
+      }
+
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() && !fallbackBlockStart(lines[j])) j++;
+      const para = lines.slice(i, j).map((l) => fallbackInline(l)).join("<br>");
+      out.push(`<p ${pos(i, j - 1)}>${para}</p>`);
+      i = j;
+    }
+    return out.join("\n");
+  }
+
+  function readBrowserFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = String(reader.result || "");
+      const html = basicMarkdownToHtml(raw);
+      renderDocument({ path: file.name, name: file.name, raw, html });
+      setStatus("Loaded (browser fallback)", "ok");
+    };
+    reader.onerror = () => setStatus(`Could not read ${file.name}`, "error");
+    reader.readAsText(file);
+  }
+
+  async function handleBrowserFileChange() {
+    const files = el.browserFileInput.files;
+    const file = files && files[0];
+    el.browserFileInput.value = "";
+    if (!file) return;
+    // openFilePicker() confirms before showing the picker; drag/drop confirms
+    // separately. Only confirm here for unexpected direct picker use when dirty.
+    if (browserFilePickerConfirmed) {
+      browserFilePickerConfirmed = false;
+      readBrowserFile(file);
+      return;
+    }
+    await commitActiveBlock();
+    if (!(await confirmDiscardIfDirty())) return;
+    readBrowserFile(file);
+  }
+
   // ---------- Events ----------
+  async function wireTauriEvents() {
+    await listen("open-file", (event) => {
+      const payload = event && event.payload ? event.payload : {};
+      if (payload.path) handleOpenRequested(payload.path);
+    });
+    await listen("new-file", () => { newDocument(); });
+    await listen("save-file", () => { saveDocument(); });
+    await listen("save-file-as", () => { saveDocumentAs(); });
+  }
+
   function wireUi() {
     el.btnOpen.addEventListener("click", openFilePicker);
-    el.btnOpenEmpty.addEventListener("click", openFilePicker);
+    el.btnSave.addEventListener("click", saveDocument);
     el.btnTheme.addEventListener("click", toggleTheme);
+    el.btnPreview.addEventListener("click", () => setView("preview", { focus: false }));
+    el.btnSource.addEventListener("click", () => setView("source", { focus: true }));
+    el.btnCopy.addEventListener("click", copySource);
 
-    el.btnPreview.addEventListener("click", () => setView("preview"));
-    el.btnSource.addEventListener("click", () => setView("source"));
+    el.sourceInput.addEventListener("input", handleSourceInput);
+    el.sourceInput.addEventListener("scroll", syncSourceScroll);
+    el.sourceInput.addEventListener("keydown", handleSourceKeydown);
 
-    el.btnCopy.addEventListener("click", async () => {
-      const text = state.raw || "";
-      try {
-        await navigator.clipboard.writeText(text);
-        const old = el.btnCopy.textContent;
-        el.btnCopy.textContent = "Copied";
-        setTimeout(() => { el.btnCopy.textContent = old; }, 1200);
-      } catch (_) {
-        // Fallback
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        try { document.execCommand("copy"); el.btnCopy.textContent = "Copied"; setTimeout(() => { el.btnCopy.textContent = "Copy"; }, 1200); }
-        finally { document.body.removeChild(ta); }
-      }
+    el.preview.addEventListener("click", handlePreviewClick);
+    el.preview.addEventListener("keydown", handlePreviewKeydown);
+
+    if (el.browserFileInput) {
+      el.browserFileInput.addEventListener("change", handleBrowserFileChange);
+    }
+
+    // Formatting toolbar buttons (kept in source-meta and block editor heads).
+    document.addEventListener("mousedown", (e) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (target && target.closest("[data-format]")) e.preventDefault();
+    });
+    document.addEventListener("click", (e) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target) return;
+      const btn = target.closest("[data-format]");
+      if (!btn) return;
+      const ta = getFormatTarget(btn);
+      if (!ta) return;
+      formatMarkdown(btn.getAttribute("data-format"), ta);
     });
 
     // Keyboard shortcuts
     document.addEventListener("keydown", (e) => {
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && (e.key === "o" || e.key === "O")) {
+      if (mod && e.key === "1") {
+        e.preventDefault();
+        setView("preview", { focus: false });
+        return;
+      }
+      if (mod && e.key === "2") {
+        e.preventDefault();
+        setView("source", { focus: true });
+        return;
+      }
+      if (hasTauri()) return; // native menu accelerators handle file commands
+      const key = (e.key || "").toLowerCase();
+      if (mod && !e.altKey && key === "s") {
+        e.preventDefault();
+        if (e.shiftKey) saveDocumentAs();
+        else saveDocument();
+      } else if (mod && !e.altKey && key === "o") {
         e.preventDefault();
         openFilePicker();
-      } else if (mod && e.key === "1") {
+      } else if (mod && !e.altKey && key === "n") {
         e.preventDefault();
-        setView("preview");
-      } else if (mod && e.key === "2") {
-        e.preventDefault();
-        setView("source");
-      } else if (mod && (e.key === "c" || e.key === "C") && state.view === "source" && !window.getSelection().toString()) {
-        // let normal copy work when text is selected
+        newDocument();
       }
     });
+
+    if (!hasTauri()) {
+      window.addEventListener("beforeunload", (e) => {
+        if (isDirty()) {
+          e.preventDefault();
+          e.returnValue = "";
+        }
+      });
+    }
 
     // Drag-and-drop visual overlay (actual file open is handled by Tauri backend event)
     let dragCounter = 0;
@@ -422,20 +1285,18 @@
       }
     });
     window.addEventListener("dragover", (e) => {
-      if (hasFileDrag(e)) {
-        e.preventDefault();
-      }
+      if (hasFileDrag(e)) e.preventDefault();
     });
     window.addEventListener("drop", (e) => {
-      if (hasFileDrag(e)) {
-        e.preventDefault();
-      }
+      if (hasFileDrag(e)) e.preventDefault();
       dragCounter = 0;
       el.dropOverlay.classList.remove("visible");
-      // In browser preview (non-tauri), support dropping a file via FileReader.
+      // In browser fallback, support dropping a file via FileReader.
       if (!hasTauri() && e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
         const file = e.dataTransfer.files[0];
-        readBrowserFile(file);
+        confirmDiscardIfDirty().then((ok) => {
+          if (ok) readBrowserFile(file);
+        });
       }
     });
   }
@@ -444,82 +1305,28 @@
     return e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
   }
 
-  function readBrowserFile(file) {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const raw = String(reader.result || "");
-      // Basic browser preview rendering (no Rust/comrak). Show raw as escaped.
-      // This is only a fallback for opening src/index.html directly in a browser.
-      const html = basicMarkdownToHtml(raw);
-      renderDocument({
-        path: file.name,
-        name: file.name,
-        raw,
-        html,
-      });
-      setStatus("Loaded (browser preview)", "ok");
-    };
-    reader.readAsText(file);
-  }
-
-  // Very small fallback renderer for non-Tauri browser preview only.
-  function basicMarkdownToHtml(md) {
-    // Escape first, then do minimal transforms. This is NOT the main renderer.
-    let s = escapeHtml(md);
-    // fenced code
-    s = s.replace(/```([\s\S]*?)```/g, (_, code) => '<pre><code>' + code.trim() + '</code></pre>');
-    // headings
-    s = s.replace(/^######\s+(.*)$/gm, '<h6>$1</h6>');
-    s = s.replace(/^#####\s+(.*)$/gm, '<h5>$1</h5>');
-    s = s.replace(/^####\s+(.*)$/gm, '<h4>$1</h4>');
-    s = s.replace(/^###\s+(.*)$/gm, '<h3>$1</h3>');
-    s = s.replace(/^##\s+(.*)$/gm, '<h2>$1</h2>');
-    s = s.replace(/^#\s+(.*)$/gm, '<h1>$1</h1>');
-    // inline
-    s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-    s = s.replace(/\*(.+?)\*/g, '<em>$1</em>');
-    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-    // links
-    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
-    // paragraphs
-    s = s.split(/\n{2,}/).map(block => {
-      if (/^<h\d|^<pre|^<ul|^<ol|^<blockquote/.test(block.trim())) return block;
-      return '<p>' + block.replace(/\n/g, '<br>') + '</p>';
-    }).join('\n');
-    return s;
-  }
-
-  async function wireTauriEvents() {
-    await listen("open-file", async (event) => {
-      const payload = event.payload || {};
-      const path = payload.path;
-      if (path) {
-        await loadPath(path);
-      }
-    });
-  }
+  // Clear stale browser file-picker confirmation flag if the picker was cancelled.
+  window.addEventListener("focus", () => {
+    setTimeout(() => { browserFilePickerConfirmed = false; }, 300);
+  });
 
   // ---------- Init ----------
   async function init() {
     initTheme();
     wireUi();
-    setView("preview");
+    setView("preview", { force: true, focus: false });
     showEmpty();
 
     if (hasTauri()) {
       await wireTauriEvents();
       const loaded = await loadLaunchDocument();
-      if (!loaded) {
-        setStatus("Ready", "ok");
-      }
+      if (!loaded) setStatus("Ready", "ok");
     } else {
-      // Opened directly in a browser (design preview / fallback only).
       setStatus("Browser preview", "ok");
-      const hint = document.querySelector("#emptyState p");
-      if (hint) hint.innerHTML = 'Run the desktop app for full Markdown rendering. You can still drop a <code>.md</code> file here.';
-      const btn = document.getElementById("btnOpenEmpty");
-      if (btn) btn.remove();
+      const hint = el.preview.querySelector(".empty-state p");
+      if (hint) {
+        hint.innerHTML = 'Drop a <code>.md</code> file here, press <span class="kbd">Ctrl</span> <span class="kbd">O</span> to open, or <span class="kbd">Ctrl</span> <span class="kbd">N</span> for a new document. Saving downloads a copy.';
+      }
     }
   }
 
@@ -529,3 +1336,4 @@
     init();
   }
 })();
+

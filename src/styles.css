@@ -311,6 +311,47 @@ img {
   transform: translateY(0.5px);
 }
 
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+  pointer-events: none;
+}
+
+.save-btn {
+  position: relative;
+}
+
+.save-btn .dirty-dot {
+  display: none;
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 0 0 2px var(--canvas);
+}
+
+.save-btn.is-dirty {
+  color: var(--ink);
+}
+
+.save-btn.is-dirty .dirty-dot {
+  display: block;
+}
+
+.file-name.is-dirty::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--gray);
+  vertical-align: middle;
+}
+
 /* Theme icon swap (shows current state) */
 .icon-moon { display: none; }
 [data-theme="dark"] .icon-sun { display: none; }
@@ -879,7 +920,8 @@ img {
 .source-meta {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 0 2px 12px;
   border-bottom: 1px solid var(--line);
   margin-bottom: 16px;
@@ -917,25 +959,79 @@ img {
   background: var(--surface-2);
 }
 
-.source-pre {
-  margin: 0;
-  padding: 18px 20px;
+.source-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1;
-  overflow: auto;
-  font-size: 12.75px;
-  line-height: 1.7;
-  color: var(--code-ink);
+  min-height: 360px;
   background: var(--code-bg);
   border: 1px solid var(--line);
   border-radius: 8px;
-  min-height: 360px;
+  overflow: hidden;
+  transition: border-color var(--transition);
+}
+
+.source-editor:focus-within {
+  border-color: var(--gray);
+}
+
+.source-editor > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.source-pre {
+  margin: 0;
+  padding: 18px 20px;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 12.75px;
+  line-height: 1.7;
+  color: var(--code-ink);
+  background: transparent;
+  pointer-events: none;
   tab-size: 2;
+  white-space: pre;
 }
 
 .source-code {
   display: block;
   white-space: pre;
   font-family: var(--font-mono);
+}
+
+.source-input {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 360px;
+  margin: 0;
+  padding: 18px 20px;
+  border: none;
+  outline: none;
+  border-radius: 0;
+  resize: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12.75px;
+  line-height: 1.7;
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+  position: relative;
+  z-index: 1;
+}
+
+.source-input::selection {
+  background: color-mix(in srgb, var(--gray) 38%, transparent);
+  color: transparent;
+}
+
+.source-input::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
 }
 
 .source-line {
@@ -953,6 +1049,154 @@ img {
 .md-tok-meta    { color: var(--gray); }
 .md-tok-link    { color: var(--ink); text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 2px; }
 .md-tok-comment { color: var(--gray); }
+
+/* ============================================================
+   Editing chrome — formatting toolbar & preview block editor
+   ============================================================ */
+.format-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.format-btn {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--gray);
+  border: 1px solid transparent;
+  border-radius: 5px;
+  transition: background var(--transition), color var(--transition), border-color var(--transition);
+}
+
+.format-btn:hover {
+  color: var(--ink);
+  background: var(--hover);
+  border-color: var(--line-strong);
+}
+
+.format-btn:active {
+  transform: translateY(0.5px);
+}
+
+.format-btn.fmt-bold { font-weight: 800; }
+.format-btn.fmt-italic { font-style: italic; font-weight: 600; }
+.format-btn.fmt-code { font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; letter-spacing: -0.02em; }
+
+/* Preview blocks are click-to-edit. */
+.markdown-body > [data-sourcepos] {
+  cursor: text;
+  border-radius: 6px;
+  outline: 1px solid transparent;
+  outline-offset: 4px;
+  transition: outline-color var(--transition);
+}
+
+.markdown-body > [data-sourcepos]:hover {
+  outline-color: var(--line-strong);
+}
+
+.markdown-body > [data-sourcepos] a[href] {
+  cursor: pointer;
+}
+
+/* Task-list checkboxes are rendered read-only; clicks fall through to the
+   block so the list opens in the inline editor. */
+.markdown-body input[type="checkbox"] {
+  pointer-events: none;
+}
+
+.block-editor {
+  margin: 0.8em 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--code-bg);
+  overflow: hidden;
+}
+
+.block-editor-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.block-editor-hint {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--gray);
+  white-space: nowrap;
+}
+
+.block-editor-input {
+  display: block;
+  width: 100%;
+  min-height: 96px;
+  max-height: 70vh;
+  margin: 0;
+  padding: 14px 16px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--body);
+  font-family: var(--font-mono);
+  font-size: 12.75px;
+  line-height: 1.7;
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+}
+
+.block-editor.is-root {
+  margin: 0;
+}
+
+.empty-draft {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 46px 24px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  cursor: text;
+  text-align: center;
+  color: var(--gray);
+  transition: border-color var(--transition), color var(--transition);
+}
+
+.empty-draft:hover,
+.empty-draft:focus-visible {
+  border-color: var(--gray);
+  color: var(--body);
+  outline: none;
+}
+
+.empty-draft-title {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.empty-draft-hint {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--gray);
+}
 
 /* ============================================================
    Status bar
@@ -1101,7 +1345,7 @@ img {
 
 @media print {
   body { overflow: visible; background: #fff; color: #000; }
-  .topbar, .statusbar, .drop-overlay, .source-meta { display: none !important; }
+  .topbar, .statusbar, .drop-overlay, .source-meta, .block-editor, .empty-draft { display: none !important; }
   .main { padding: 0; overflow: visible; display: block; }
   .doc-shell { box-shadow: none; border: none; max-width: none; }
   .doc-header { padding: 0 0 16px; border-color: #ccc; }

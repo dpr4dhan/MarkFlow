@@ -5,216 +5,174 @@ This document describes how MarkFlow is structured and where to change things. F
 ## At a glance
 
 ```text
-┌─────────────────────────────┐        invoke / events        ┌──────────────────────────────┐
-│  Frontend (src/)            │  ◄──────────────────────────► │  Tauri backend (src-tauri/)  │
-│  HTML + CSS + vanilla JS    │                               │  Rust + Tauri v2             │
-│                             │                               │                              │
-│  app.js: state & rendering  │  open_markdown(path)          │  lib.rs: commands, menu,     │
-│  styles.css: design system  │  get_launch_document()        │          drag-drop, CLI args │
-│  fonts/ + icon.png          │  event: open-file             │  markdown.rs: comrak+syntect │
-└─────────────────────────────┘                               └──────────────┬───────────────┘
-                                                                             │ std::fs read
-                                                                             ▼
-                                                                     local .md files
++-----------------------------+        invoke / events        +------------------------------+
+|  Frontend (src/)            |  <--------------------------> |  Tauri backend (src-tauri/)  |
+|  HTML + CSS + vanilla JS    |                               |  Rust + Tauri v2             |
+|                             |                               |                              |
+|  app.js: state, editing,    |  open_markdown(path)          |  lib.rs: commands, menu,     |
+|          render scheduling  |  render_markdown_source(src)  |          dialogs, dirty/close |
+|  styles.css: design system  |  save_markdown(path,contents) |  markdown.rs: comrak+syntect |
+|  fonts/ + icon.png          |  event: open/new/save/        |              + sourcepos     |
++-----------------------------+          save-file-as         +--------------+---------------+
+                                                                              | std::fs read/write
+                                                                              v
+                                                                      local .md files
 ```
 
 - **Frontend**: static files in `src/`, embedded into the executable via `build.frontendDist: "../src"`. No bundler, framework, or runtime Node dependency.
-- **Backend**: Rust crate `markflow` in `src-tauri/` (library crate `markflow_lib` + binary `markflow`). It owns file reading, Markdown rendering, native menus, and drag-and-drop.
+- **Backend**: Rust crate `markflow` in `src-tauri/` (library crate `markflow_lib` + binary `markflow`). It owns file reading/writing, Markdown rendering, native menus/dialogs, dirty-close guard, and drag-and-drop.
 - **Runtime**: Tauri v2 WebView (WebView2 on Windows, WKWebView on macOS, WebKitGTK 4.1 on Linux).
-- **Data**: one-way read-only pipeline — local file → Rust reads UTF-8 → `render_markdown` → HTML string → frontend displays preview or raw source. No writes, no database, no network calls.
+- **Data model**: Markdown text is the source of truth. The frontend keeps `raw` (LF-normalized) in memory, renders preview HTML through Rust, and saves explicitly. No autosave, no database, no network calls.
 
 ## Repository layout
 
 | Path | Responsibility |
 | --- | --- |
-| `src/index.html` | App shell: top bar, document header, preview container, source view, status bar, drop overlay |
-| `src/styles.css` | MarkFlow monochrome design system, themes, typography, component and Markdown styles |
-| `src/app.js` | UI state, file open/load, theme persistence, view switching, source highlighter, shortcuts, browser fallback |
+| `src/index.html` | App shell: top bar (Open/Save/theme), document header, preview container, source editor overlay, status bar, drop overlay, hidden browser file input |
+| `src/styles.css` | MarkFlow monochrome design system, themes, typography, Markdown styles, source editor, formatting toolbar, block editor |
+| `src/app.js` | UI state, open/save/new flows, dirty tracking, Preview block editing, Source editing, live preview scheduling, shortcuts, browser fallback |
 | `src/fonts/` | Bundled Inter Variable and JetBrains Mono WOFF2 files |
 | `src/icon.png` | Squircle brand mark shown in top bar and empty state |
-| `src-tauri/src/lib.rs` | Tauri commands, menu construction, file dialog handler, drag-drop handler, launch arguments |
-| `src-tauri/src/markdown.rs` | comrak + syntect Markdown renderer and unit tests |
+| `src-tauri/src/lib.rs` | Tauri commands, menu construction, native file/confirm dialogs, drag-drop handler, launch arguments, dirty-close guard |
+| `src-tauri/src/markdown.rs` | comrak + syntect Markdown renderer, sourcepos annotation for top-level blocks, unit tests |
 | `src-tauri/src/main.rs` | Binary entry point calling `markflow_lib::run()` |
 | `src-tauri/tauri.conf.json` | Product metadata, window, CSP, bundle config, icons, file associations |
-| `src-tauri/capabilities/default.json` | Tauri v2 permissions for the main window |
+| `src-tauri/capabilities/default.json` | Tauri v2 window and dialog permissions |
 | `src-tauri/icons/` | Generated icons for bundling and window/taskbar use |
 | `assets/` | Brand source images, masked icon master, style guideline |
-| `docs/` | Build, architecture, and design documentation |
+| `docs/` | Build, architecture, design, and release documentation |
 
 ## Startup flow
 
-1. `markflow.exe` starts `markflow_lib::run()` in `lib.rs`.
+1. `markflow` starts `markflow_lib::run()` in `lib.rs`.
 2. Tauri initializes the dialog plugin and runs `.setup()`: builds the native menu and registers it.
 3. The main window loads `src/index.html` with `withGlobalTauri: true`, exposing `window.__TAURI__` to `app.js`.
 4. `app.js` `init()` runs:
-   - `initTheme()` reads `localStorage["mdviewer.theme"]`; if unset or invalid, applies `dark` (the style guideline's default).
-   - `wireUi()` binds buttons and shortcuts.
+   - `initTheme()` reads `localStorage["mdviewer.theme"]`; if unset or invalid, applies `dark`.
+   - `wireUi()` binds buttons, editor events, formatting actions, and shortcuts.
    - `setView("preview")` and `showEmpty()` render the welcome state.
-   - If the Tauri runtime exists, it registers the `open-file` event listener and calls `get_launch_document`.
+   - If the Tauri runtime exists, it registers menu events (`open-file`, `new-file`, `save-file`, `save-file-as`) and calls `get_launch_document`.
 5. If a launch file path was provided, the backend renders it and returns a `Document`; otherwise the empty state remains.
 
-## File-opening paths
+## File-opening and save paths
 
-All paths converge on the frontend `loadPath(path)` → `invoke("open_markdown", { path })`, except that the initial launch document comes from `get_launch_document`.
+All file opens converge on `loadPath(path)` -> `invoke("open_markdown", { path })` (or `get_launch_document` at startup). All saves converge on `saveToPath(path)` -> `invoke("save_markdown", { path, contents })`.
 
 | Trigger | Where handled | Flow |
 | --- | --- | --- |
-| UI **Open file** button | Frontend (`openFilePicker`) | `dialog.open` via `tauri-plugin-dialog` JS API with Markdown/all-files filters → `loadPath(resolved)` |
-| Native **File → Open** | Backend (`lib.rs` menu handler) | Rust opens the dialog plugin picker → emits `open-file` event to the window → frontend listener calls `loadPath(path)` |
-| Drag-and-drop | Backend (`on_window_event`) + frontend overlay | Rust detects `DragDropEvent::Drop`, emits `open-file` with the dropped path, focuses the window; frontend `loadPath` loads it |
-| CLI argument / "Open with" | Backend (`first_md_arg`, `get_launch_document`) | Picks the first existing file path from process args, renders it, returns it to the frontend during init |
-| Browser-only drag/drop | Frontend fallback | When not running under Tauri, a dropped `File` is read with `FileReader` and rendered with the minimal fallback renderer |
+| UI **Open** button | Frontend (`openFilePicker`) | Confirms discard if dirty, then `invoke("pick_open_file")` (native dialog) or browser file input; loads selected path/file |
+| Native **File -> Open** | Backend menu event | Rust emits `open-file`; frontend confirms discard if dirty, then loads path |
+| Drag-and-drop `.md` | Backend (`on_window_event`) + frontend | Rust emits `open-file` with the dropped path and focuses window; frontend confirms discard if dirty, then loads |
+| CLI arg / "Open with" | Backend (`get_launch_document`) | First existing file arg is rendered and returned during init |
+| UI/shortcut **Save** | Frontend (`saveDocument`) | Commits active block edit; if untitled/browser mode uses Save As/download; else writes via `save_markdown` |
+| UI/shortcut **Save As** | Frontend (`saveDocumentAs`) | Commits active block edit; picks path via `pick_save_file` (appends `.md` if missing) or triggers browser download |
+| Native **File -> New/Open/Save/Save As** | Backend menu | Emits menu event; frontend performs action (and dirty confirmation where needed) |
+| Close / Quit with dirty doc | Backend (`on_window_event`, quit handler) | Rust checks `AppState.dirty`; shows native Discard/Cancel confirmation (`confirm_discard`) before closing |
 
-Backend command contract in `src-tauri/src/lib.rs`:
+Unsaved-change confirmation is required before New, Open, drag-drop open, and window close/quit. The confirmation is Discard/Cancel (no Save action in that dialog) by design for v1.
+
+## Backend command contract
 
 ```rust
-#[derive(Serialize)]
 pub struct Document {
-    pub path: String, // absolute or user-supplied path as string
-    pub name: String, // file name for display
-    pub raw: String,  // original Markdown text (used by Source view)
-    pub html: String, // rendered safe HTML (used by Preview)
+    pub path: String,
+    pub name: String,
+    pub raw: String,  // original Markdown source
+    pub html: String, // rendered safe HTML (with sourcepos on top-level blocks)
 }
 
-#[tauri::command]
 fn open_markdown(path: String) -> Result<Document, String>;
-
-#[tauri::command]
 fn get_launch_document() -> Result<Option<Document>, String>;
+fn render_markdown_source(source: String) -> Result<String, String>; // live preview
+fn save_markdown(path: String, contents: String) -> Result<(), String>;
+fn set_dirty(dirty: bool, state: State<AppState>) -> Result<(), String>;
+fn pick_open_file(app: AppHandle) -> Result<Option<String>, String>;
+fn pick_save_file(app: AppHandle, default_name: Option<String>) -> Result<Option<String>, String>;
+fn confirm_discard(app: AppHandle) -> Result<bool, String>;
 ```
 
-`open_markdown` validates that the path exists and is a file, reads it as UTF-8 (`fs::read_to_string`), and returns the rendered `Document`. Errors are returned as strings and displayed by `showError()` in the frontend. In the picker menus/dialogs, MarkFlow offers `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, `.mdx`, and `.txt`; the backend does not reject other text files passed via CLI or drag-drop as long as they are valid UTF-8.
+Notes:
+- `open_markdown` validates path exists/is file, reads UTF-8, renders HTML.
+- `save_markdown` validates non-empty path, rejects existing non-file targets, requires parent directory to exist, then writes bytes exactly as provided.
+- `render_markdown_source` renders in-memory Markdown for live preview (no disk I/O).
+- `set_dirty` keeps Rust-side close/quit guard in sync with frontend dirty state.
+- Dialog commands are Rust-side so the frontend does not depend on JS dialog plugin globals.
 
-## Markdown rendering pipeline
+## Markdown rendering and sourcepos
 
-`render_markdown(source: &str) -> String` in `src-tauri/src/markdown.rs`:
+`render_markdown(source: &str) -> String` in `markdown.rs`:
 
-1. **Extension options**:
-   - `strikethrough`, `table`, `autolink`, `tasklist`, `superscript`, `footnotes`, `description_lists`, `multiline_block_quotes`
-   - `header_ids = Some(String::new())` to generate heading IDs
-2. **Parse options**: `smart = true` (typographic quotes/dashes).
-3. **Render options**: `escape = true` and `unsafe_ = false` — raw HTML in Markdown is escaped instead of passed through.
-4. **Code fence highlighting**: `SyntectAdapterBuilder::new().css().build()` is registered as `plugins.render.codefence_syntax_highlighter`.
-   - `.css()` is required so syntect emits **CSS classes** (spaced `ClassStyle`) instead of inline GitHub-style colors or inline `<pre>` background styles.
-   - Output looks like `<pre class="syntax-highlighting"><code class="language-rust"><span class="source rust">…` with nested spans such as `storage type function rust`, `entity name function rust`, `string quoted double rust`.
-   - `styles.css` selects token classes (`.keyword`, `.storage`, `.string`, `.comment`, `.constant`, `.numeric`, `.entity`, `.support`, `.variable`, `.punctuation`) and maps them to monochrome shades. Missing language definitions fall back to plain text inside the same `<pre>`.
-5. **Result** is inserted into `#preview` with `innerHTML` by `renderDocument`. Escaping happens on the Rust side; no raw HTML from the document is injected.
+1. Build `comrak::Options` with GFM-ish extensions enabled (`table`, `tasklist`, `strikethrough`, `autolink`, `footnotes`, `description_lists`, `superscript`, `header_ids`).
+2. Enable `render.unsafe_ = false` (raw HTML escaped), `render.escape = true`, and `render.sourcepos = true`.
+3. Parse once with `parse_document`.
+4. Collect `NodeValue::CodeBlock` sourcepos in document order for fenced/indented code blocks whose info is not `math`.
+5. Render to HTML via `format_html`, then post-process only `<pre class="syntax-highlighting">` tags by injecting `data-sourcepos="start:end"` for the corresponding code block.
+6. Return the HTML string.
 
-### Source view
+Why post-process code blocks: comrak's syntect adapter (`SyntectAdapter`) drops custom attributes when it writes the `<pre>` tag in classed mode. The post-pass restores sourcepos without changing escaping or highlighting.
 
-The Source tab does not use comrak. It is a lightweight line-oriented syntax highlighter in `app.js` (`highlightMarkdownSource`) that wraps headings, quotes, list markers, code fences, inline code, links, comments, and rules in spans with `md-tok-*` classes, styled in `styles.css`. The raw source is also counted for line/word stats and can be copied with the **Copy** button.
+`data-sourcepos` uses comrak's `startLine:startCol-endLine:endCol` format (1-based). Frontend block mapping:
+- `startLine` maps to 0-based line `startLine - 1`.
+- `endCol == 0` means the block ends at the start of `endLine` (exclusive line = `endLine - 1`).
+- otherwise the exclusive line is `endLine`.
+- the edited range is clamped to at least one line.
 
-## Frontend state and UI
+Top-level blocks rendered by comrak (paragraphs, headings, lists, tables, blockquotes, code fences, etc.) carry sourcepos. Inline/nested elements do not become separate editable regions; clicking inside a nested element resolves to its enclosing top-level block.
 
-`app.js` is a single IIFE with local state:
+## Frontend state and editing
 
-```js
-const state = {
-  path: null,
-  name: null,
-  raw: "",
-  html: "",
-  view: "preview", // "preview" | "source"
-};
-```
+`src/app.js` keeps a small in-memory state:
+
+- `path`, `name`, `raw`, `savedRaw`, `html`, `view`, `eol`, `untitled`, `hasDocument`
+- active block editor state (`activeBlock`, `blockCommitPromise`, `committingBlock`)
 
 Key behaviors:
+- **EOL preservation**: load detects dominant line ending (`\r\n`/`\n`/`\r`), normalizes internal text to `\n`, and restores original EOL on save.
+- **Dirty tracking**: dirty when `raw !== savedRaw` or an uncommitted block editor differs from its original text. Dirty state updates window title (`•` prefix), Save button dot, and Rust `set_dirty`.
+- **Source mode**: a transparent textarea over a highlighted `<pre>` backdrop; input updates raw state and schedules debounced preview render (140 ms).
+- **Preview mode**: clicking a top-level `[data-sourcepos]` block opens an inline textarea for that block's raw Markdown slice. Commit splices the edited lines back into `raw`, re-renders preview, and restores scroll anchor.
+- **Block commit safety**: active block commits are awaited before Save/Save As/New/Open/view switch; blur commits, `Esc` cancels, `Ctrl/Cmd+Enter` applies.
+- **Formatting toolbar**: minimal actions (bold/italic/heading/link/inline code) applied to the focused source/block textarea.
+- **Links**: normal links open externally; clicks inside the preview editor do not hijack editing.
 
-- **View toggle** (`setView`): toggles hidden classes on `#preview` / `#sourceView`, marks the active segmented button, and updates the status bar.
-- **Themes**: `data-theme="dark|light"` on `#app`; CSS custom properties in `styles.css` switch tokens. Persisted in `localStorage` (`mdviewer.theme`). Dark is the default and matches the brand guideline.
-- **Empty state**: `showEmpty()` restores the lockup/welcome markup when there is no document; initial markup also exists in `index.html`.
-- **Error state**: `showError(message, detail)` replaces the preview with a monochrome error card and clears source stats.
-- **Status bar**: shows "Ready" / "Opening…" / "Loaded" / "Error" on the left, and line/word statistics on the right when a document is loaded.
-- **Drop overlay**: frontend shows a visual drop card while file drags are in progress; actual opening is performed by Tauri's drag-drop event in the backend.
-- **Links**: `wirePreviewLinks()` leaves in-page `#` anchors alone and tries to open external links outside the WebView (`window.__TAURI__.shell.open` if available, else `window.open`). No shell plugin is currently enabled, so the `window.open` fallback applies unless a plugin is added.
-- **Keyboard shortcuts**: `Ctrl/Cmd+O` opens the picker, `Ctrl/Cmd+1` switches to Preview, `Ctrl/Cmd+2` switches to Source. Native menu accelerators also map `Ctrl/Cmd+Q` to quit.
-- **Browser preview fallback**: when `src/index.html` is opened directly in a browser (not inside Tauri), `hasTauri()` is false. The app shows a notice and uses `basicMarkdownToHtml` for a very small subset of Markdown. This is only a design preview convenience; the real renderer is always the Rust pipeline.
+## Browser fallback mode
 
-## Native menu and window setup
+When `window.__TAURI__` is unavailable, the app still runs as a static page:
 
-`build_menu()` in `lib.rs` creates:
+- File open uses a hidden `<input type="file">`.
+- Rendering uses a small local fallback Markdown renderer (not comrak) that also emits `data-sourcepos` for basic block editing.
+- Save downloads a `.md` Blob (Save As equivalent).
+- New/Open/drag-drop use `window.confirm` for dirty discard; close uses `beforeunload`.
+- Native menus, Rust dialogs, and real on-disk overwrite are unavailable.
 
-- **File**: Open… (`CmdOrCtrl+O`), separator, Quit (`CmdOrCtrl+Q`)
-- **Edit**: Cut / Copy / Paste / Select All (predefined items)
-- **View**: Toggle Fullscreen (predefined item)
-- **macOS only**: a **MarkFlow** app submenu with About MarkFlow, Hide MarkFlow, Hide Others, Show All, separator, Quit MarkFlow
+## Security and safety notes
 
-Window setup in `tauri.conf.json`:
-
-- `title`: `MarkFlow`
-- `width`: 1100, `height`: 760, `minWidth`: 720, `minHeight`: 480
-- `resizable`: true, `dragDropEnabled`: true
-- `withGlobalTauri`: true so the static frontend can access the Tauri APIs without a bundler
-
-## Security model
-
-- **Local file reads only**: the Rust backend uses `std::fs::read_to_string` after validating path existence/type. No filesystem write or shell plugin is installed; capabilities grant only core defaults, window title, and dialog open permissions.
-- **Escaped HTML**: Markdown rendering uses `render.escape = true` and `render.unsafe_ = false`, so embedded `<script>` or other raw HTML is escaped. The unit test `escapes_raw_html` guards this.
-- **Content Security Policy** in `tauri.conf.json`:
-
-  ```text
-  default-src 'self';
-  img-src 'self' asset: http://asset.localhost https://asset.localhost data: blob: https: http:;
-  style-src 'self' 'unsafe-inline';
-  script-src 'self' 'unsafe-inline';
-  font-src 'self' data:;
-  connect-src ipc: http://ipc.localhost
-  ```
-
-  Scripts and styles are loaded from the bundled app; no remote code is fetched. Images in Markdown may reference local/remote URLs per `img-src`.
-- **Capabilities** (`src-tauri/capabilities/default.json`): `core:default`, `core:window:allow-set-title`, `dialog:default`, `dialog:allow-open`, scoped to window `main`.
-- **Offline by design**: fonts and assets are bundled; the app makes no network requests on its own.
-- **No editing in v0.1.x**: Source view is read-only inspection; no save/copy-to-clipboard beyond explicit user action.
-
-## Configuration reference
-
-`src-tauri/tauri.conf.json`:
-
-| Key | Value / purpose |
-| --- | --- |
-| `productName` | `MarkFlow` (installer, app name) |
-| `version` | `0.1.1` |
-| `identifier` | `com.openmd.markflow` |
-| `build.frontendDist` | `../src` — embed the static frontend |
-| `app.windows[0]` | Main window defaults (see above) |
-| `app.security.csp` | Content Security Policy |
-| `bundle.active` / `targets` | `true` / `all` — platform-appropriate bundles |
-| `bundle.publisher` | `MarkFlow` — MSI Manufacturer |
-| `bundle.icon` | PNG/ICO list used by bundlers |
-| `bundle.fileAssociations` | Registers `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn` as `MarkFlow.<ext>` |
-
-`src-tauri/Cargo.toml` pins the app crate and dependencies:
-- `tauri` v2, `tauri-plugin-dialog` v2
-- `serde` / `serde_json`
-- `comrak` 0.35 with `default-features = false, features = ["syntect"]`
-- `[lib] crate-type = ["rlib"]` (desktop app; avoids cdylib linking issues with the Windows GNU toolchain)
-
-## Testing
-
-- **Rust unit tests** in `src-tauri/src/markdown.rs`:
-  - `renders_basic_markdown` — headings, bold, inline code
-  - `escapes_raw_html` — raw `<script>` is escaped
-  - `renders_code_fence_with_classes` — classed syntax output, no inline `background-color`
-- Run with:
-
-  ```bash
-  cd src-tauri
-  cargo test
-  ```
-
-- **Manual smoke test**: see `docs/BUILDING.md` §5. A quick native sanity check on Windows is launching the release exe with a sample `.md` file and confirming the window opens and responds.
-
-## Where to extend
-
-- **Add a Tauri command**: implement in `lib.rs`, add to `tauri::generate_handler![...]`, expose any needed permission in `capabilities/default.json`, call via `invoke("name", args)` from `app.js`.
-- **Add a Markdown extension**: enable the matching field on `ExtensionOptions` in `markdown.rs` and add a test.
-- **Add or adjust syntax colors**: keep `.css()` on the syntect adapter and edit the monochrome token selectors in `styles.css`; do not switch to inline theme colors.
-- **Change typography or palette**: update custom properties in the `:root` / `[data-theme="light"]` blocks in `styles.css` and keep [`assets/markflow-style-guideline.md`](../assets/markflow-style-guideline.md) in sync.
-- **Add a file association**: extend `bundle.fileAssociations` in `tauri.conf.json`; also update filters in `openFilePicker` (`app.js`) and the menu dialog filter (`lib.rs`) if the extension should appear in pickers.
+- **XSS hardening**: raw HTML is escaped by comrak (`unsafe_ = false`, `escape = true`); frontend uses `textContent`/escaped HTML for dynamic strings.
+- **CSP**: `tauri.conf.json` keeps a restrictive CSP (`default-src 'self'`; images/fonts/self data/blob; no connect/object/frame).
+- **No silent writes**: file writes happen only on explicit Save/Save As actions.
+- **Dirty close guard**: Rust checks dirty state on close/quit and asks before discarding.
+- **Local-only**: no telemetry, no network fetches, no remote Markdown execution.
 
 ## Known limitations
 
-- Read-only viewer: no editing, saving, or recent-files list.
-- Drop handling accepts any dropped file whose path is a file; non-UTF-8 or binary files fail at read time and show the error state.
-- File associations are generated from `bundle.fileAssociations`; the Windows MSI registration has been verified. Other platforms depend on Tauri's bundle integration.
-- External link opening relies on a shell/opener integration; no shell plugin is bundled, so fallback behavior is `window.open`.
+- No file watcher / auto-reload when the file changes on disk.
+- No cross-block undo/redo history beyond native textarea behavior.
+- No front-matter field editor (front matter is edited as raw Markdown).
+- Close/quit confirmation is Discard/Cancel only.
+- Browser fallback renderer is intentionally minimal compared with comrak.
+- Task-list checkboxes are not interactive toggles in Preview (click opens the list block for editing).
+- Read-only/permission errors are surfaced in the status bar; Save does not force-overwrite protected files.
+
+## Extending the app
+
+| Goal | Where to start |
+| --- | --- |
+| Change Markdown options/extensions | `src-tauri/src/markdown.rs` (`options()`), then update tests and docs |
+| Add save/export behavior | `src-tauri/src/lib.rs` command + `src/app.js` save flow + UI affordance |
+| Add editor actions | `src/app.js` `formatMarkdown()` / toolbars + `src/index.html` + `src/styles.css` |
+| Change block-edit mapping | `src-tauri/src/markdown.rs` sourcepos annotation and `src/app.js` `parseSourcepos`/`blockRangeFor` |
+| Change visual design | `src/styles.css` tokens/components; keep `docs/DESIGN.md` and `assets/markflow-style-guideline.md` in sync |
+| Add keyboard shortcuts | `src/app.js` key handlers and/or native menu accelerators in `lib.rs` |
+| Change window/bundle metadata | `src-tauri/tauri.conf.json` |
+
+After changing rendering or save behavior, run `cargo test` in `src-tauri/` and smoke-test open/edit/save flows on a real desktop build.

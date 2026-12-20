@@ -167,6 +167,13 @@ The lightweight Source-view highlighter uses its own classes (`md-tok-heading`, 
 
 The **wordmark** is rebuilt in HTML/CSS (`Mark` + `Flow` + `MARKDOWN EDITOR & VIEWER`) rather than cropped from the textured Image 2, so it stays crisp at any size and remains consistent in both themes. The **icon** is masked to a transparent squircle so its dark container blends naturally with the Deep Black canvas and the taskbar.
 
+## Editing UI
+
+- **Source view** is a real editor: a transparent textarea layered over a highlighted `<pre>` backdrop (same font/metrics) so syntax tint remains visible while typing.
+- **Preview editing** uses an inline block editor (monochrome toolbar + textarea) inserted in place of the clicked top-level block. The rest of the document remains rendered.
+- **Formatting toolbar** is intentionally minimal: Bold, Italic, Heading, Link, and Inline code. It uses flat gray/white controls and no color accents.
+- **Dirty state** is shown by a small dot on the Save button/file name and a `•` prefix in the window title; no modal autosave UI.
+
 ## Motion, focus, and accessibility
 
 - Transitions are brief (160ms) and limited to background, color, border-color, and transform; no pulsing/glowing animations.

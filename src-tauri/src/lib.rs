@@ -1,8 +1,10 @@
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 mod markdown;
 
@@ -17,6 +19,11 @@ pub struct Document {
 #[derive(Serialize, Clone)]
 struct OpenedPayload {
     path: String,
+}
+
+#[derive(Default)]
+struct AppState {
+    dirty: AtomicBool,
 }
 
 fn path_to_name(path: &Path) -> String {
@@ -36,6 +43,22 @@ fn read_document(path: &Path) -> Result<Document, String> {
         raw,
         html,
     })
+}
+
+fn write_markdown(path: &Path, contents: &str) -> Result<(), String> {
+    if path.as_os_str().is_empty() {
+        return Err("No file path provided.".to_string());
+    }
+    if path.exists() && !path.is_file() {
+        return Err(format!("Not a file: {}", path.display()));
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            return Err(format!("Folder does not exist: {}", parent.display()));
+        }
+    }
+    fs::write(path, contents.as_bytes())
+        .map_err(|e| format!("Failed to save {}: {}", path.display(), e))
 }
 
 fn is_markdown_path(path: &Path) -> bool {
@@ -75,6 +98,74 @@ fn get_launch_document() -> Result<Option<Document>, String> {
     }
 }
 
+#[tauri::command]
+fn render_markdown_source(source: String) -> String {
+    markdown::render_markdown(&source)
+}
+
+#[tauri::command]
+fn save_markdown(path: String, contents: String) -> Result<(), String> {
+    write_markdown(&PathBuf::from(path), &contents)
+}
+
+#[tauri::command]
+fn set_dirty(dirty: bool, state: State<'_, AppState>) {
+    state.dirty.store(dirty, Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn pick_open_file(app: tauri::AppHandle) -> Option<String> {
+    let file = app
+        .dialog()
+        .file()
+        .add_filter("Markdown", &["md", "markdown", "mdown", "mkd", "mkdn", "mdx", "txt"])
+        .add_filter("All files", &["*"])
+        .blocking_pick_file();
+    file.and_then(|f| f.into_path().ok())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn pick_save_file(app: tauri::AppHandle, default_name: String) -> Option<String> {
+    let file = app
+        .dialog()
+        .file()
+        .add_filter("Markdown", &["md", "markdown", "mdown", "mkd", "mkdn", "mdx", "txt"])
+        .set_file_name(&default_name)
+        .blocking_save_file();
+    file.and_then(|f| f.into_path().ok())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn confirm_discard(app: tauri::AppHandle) -> bool {
+    app.dialog()
+        .message("You have unsaved changes. Discard them and continue?")
+        .title("Unsaved changes")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Discard".to_string(),
+            "Cancel".to_string(),
+        ))
+        .blocking_show()
+}
+
+fn prompt_discard<F: FnOnce() + Send + 'static>(app: &tauri::AppHandle, on_discard: F) {
+    app.dialog()
+        .message("You have unsaved changes. Discard them and continue?")
+        .title("Unsaved changes")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Discard".to_string(),
+            "Cancel".to_string(),
+        ))
+        .show(move |discard| {
+            if discard {
+                on_discard();
+            }
+        });
+}
+
 fn emit_open(app: &tauri::AppHandle, path: PathBuf) {
     let payload = OpenedPayload {
         path: path.to_string_lossy().to_string(),
@@ -86,11 +177,26 @@ fn emit_open(app: &tauri::AppHandle, path: PathBuf) {
 }
 
 fn build_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let new = MenuItem::with_id(app, "new", "New", true, Some("CmdOrCtrl+N"))?;
     let open = MenuItem::with_id(app, "open", "Open...", true, Some("CmdOrCtrl+O"))?;
+    let save = MenuItem::with_id(app, "save", "Save", true, Some("CmdOrCtrl+S"))?;
+    let save_as = MenuItem::with_id(
+        app,
+        "save-as",
+        "Save As...",
+        true,
+        Some("CmdOrCtrl+Shift+S"),
+    )?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, Some("CmdOrCtrl+Q"))?;
     let sep = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
 
-    let file_menu = Submenu::with_items(app, "File", true, &[&open, &sep, &quit])?;
+    let file_menu = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[&new, &open, &sep, &save, &save_as, &sep2, &quit],
+    )?;
 
     let cut = PredefinedMenuItem::cut(app, None)?;
     let copy = PredefinedMenuItem::copy(app, None)?;
@@ -128,17 +234,21 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(AppState::default())
         .setup(|app| {
             let menu = build_menu(app.handle())?;
             app.set_menu(menu)?;
             Ok(())
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
+            "new" => {
+                let _ = app.emit("new-file", ());
+            }
             "open" => {
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    use tauri_plugin_dialog::DialogExt;
-                    let file = app_handle
+                    let app_ref = app_handle.clone();
+                    let file = app_ref
                         .dialog()
                         .file()
                         .add_filter("Markdown", &["md", "markdown", "mdown", "mkd", "mkdn", "mdx", "txt"])
@@ -150,13 +260,38 @@ pub fn run() {
                     }
                 });
             }
+            "save" => {
+                let _ = app.emit("save-file", ());
+            }
+            "save-as" => {
+                let _ = app.emit("save-file-as", ());
+            }
             "quit" | "quit_mac" => {
-                app.exit(0);
+                let dirty = app.state::<AppState>().dirty.load(Ordering::SeqCst);
+                if dirty {
+                    let handle = app.clone();
+                    prompt_discard(app, move || {
+                        handle.exit(0);
+                    });
+                } else {
+                    app.exit(0);
+                }
             }
             _ => {}
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                let app = window.app_handle();
+                let dirty = app.state::<AppState>().dirty.load(Ordering::SeqCst);
+                if dirty {
+                    api.prevent_close();
+                    let win = window.clone();
+                    prompt_discard(app, move || {
+                        let _ = win.destroy();
+                    });
+                }
+            }
+            tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                 if let Some(path) = paths.iter().find(|p| is_markdown_path(p) || p.is_file()) {
                     let _ = window.emit(
                         "open-file",
@@ -166,8 +301,47 @@ pub fn run() {
                     );
                 }
             }
+            _ => {}
         })
-        .invoke_handler(tauri::generate_handler![open_markdown, get_launch_document])
+        .invoke_handler(tauri::generate_handler![
+            open_markdown,
+            get_launch_document,
+            render_markdown_source,
+            save_markdown,
+            set_dirty,
+            pick_open_file,
+            pick_save_file,
+            confirm_discard
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_markdown;
+
+    #[test]
+    fn writes_and_overwrites_markdown() {
+        let dir = std::env::temp_dir().join(format!("markflow-save-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("note.md");
+
+        write_markdown(&file, "# A\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# A\n");
+
+        write_markdown(&file, "# B\r\nline\r\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# B\r\nline\r\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_missing_parent_folder() {
+        let file = std::env::temp_dir()
+            .join("markflow-missing-parent-dir-xyz")
+            .join("note.md");
+        assert!(write_markdown(&file, "x").is_err());
+    }
 }
