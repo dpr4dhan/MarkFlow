@@ -44,7 +44,6 @@ jobs:
       - name: Build NSIS (signed updater artifacts)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx --yes @tauri-apps/cli@2.10.1 build --bundles nsis --config src-tauri/tauri.conf.json
 
       - name: Collect Windows updater assets
@@ -91,7 +90,6 @@ jobs:
       - name: Build macOS bundles (signed updater artifacts)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx --yes @tauri-apps/cli@2.10.1 build --target universal-apple-darwin --bundles dmg,app --config src-tauri/tauri.conf.json --no-sign
 
       - name: Collect macOS updater assets
