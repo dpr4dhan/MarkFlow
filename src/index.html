@@ -103,6 +103,17 @@
         <span id="statusRight" class="status-right"></span>
       </footer>
 
+      <div class="update-banner hidden" id="updateBanner" role="status" aria-live="polite">
+        <div class="update-banner-text">
+          <span class="update-banner-title" id="updateBannerTitle">Update available</span>
+          <span class="update-banner-detail" id="updateBannerDetail"></span>
+        </div>
+        <div class="update-banner-actions">
+          <button class="primary-btn update-btn" id="btnUpdateInstall">Restart to update</button>
+          <button class="ghost-btn update-btn-ghost" id="btnUpdateLater">Later</button>
+        </div>
+      </div>
+
       <input type="file" id="browserFileInput" class="hidden" accept=".md,.markdown,.mdown,.mkd,.mkdn,.mdx,.txt,text/markdown,text/plain" />
       <div class="drop-overlay" id="dropOverlay" aria-hidden="true">
         <div class="drop-card">

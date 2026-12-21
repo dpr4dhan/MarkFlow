@@ -2,8 +2,9 @@
 
 MarkFlow publishes release artifacts through GitHub Actions:
 
-- **Windows MSI** built on `windows-latest` with the MSVC Rust toolchain and WiX Toolset v3
-- **macOS DMG** built on `macos-latest` as a universal app for Apple Silicon and Intel, then packaged as an unsigned DMG
+- **Windows NSIS installer** built on `windows-latest` with the MSVC Rust toolchain and NSIS (updater-compatible)
+- **macOS DMG + updater bundle** built on `macos-latest` as a universal app (unsigned DMG; signed updater archive)
+- **latest.json** updater manifest merged from platform builds and published to the GitHub Release
 
 Workflow file: [`.github/workflows/release.yml`](../.github/workflows/release.yml)
 
@@ -19,32 +20,32 @@ The publish job only runs when both platform builds succeed.
 
 ## What each job does
 
-### Windows MSI (`windows-msi`)
+### Windows NSIS (`windows-nsis`)
 
 1. Checks out the repository and installs Node.js 22.
 2. Installs Rust stable with the `x86_64-pc-windows-msvc` target.
-3. Ensures WiX Toolset v3 (`candle.exe` / `light.exe`) is available. If the runner does not already provide it, the workflow downloads WiX 3.14 and adds it to `PATH`.
-4. Runs:
+3. Installs NSIS.
+4. Builds with updater signing env vars set (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`):
    ```bash
-   npx --yes @tauri-apps/cli@2.10.1 build --bundles msi --config src-tauri/tauri.conf.json
+   npx --yes @tauri-apps/cli@2.10.1 build --bundles nsis --config src-tauri/tauri.conf.json
    ```
-5. Uploads the MSI as the `MarkFlow-Windows-MSI` workflow artifact.
+5. Uploads the NSIS installer + updater zip/sig + platform `latest.json` artifacts.
 
-### macOS DMG (`macos-dmg`)
+### macOS DMG + updater (`macos-dmg`)
 
 1. Checks out the repository and installs Node.js 22.
 2. Installs Rust stable with both `aarch64-apple-darwin` and `x86_64-apple-darwin` targets.
-3. Builds a universal macOS app and DMG:
+3. Builds universal macOS bundles with updater signing env vars set:
    ```bash
    npx --yes @tauri-apps/cli@2.10.1 build \
      --target universal-apple-darwin \
-     --bundles dmg \
+     --bundles dmg,app \
      --config src-tauri/tauri.conf.json \
      --no-sign
    ```
-4. Uploads the DMG as the `MarkFlow-macOS-DMG` workflow artifact.
+4. Uploads the DMG, `.app.tar.gz` + `.sig`, and platform `latest.json` artifacts.
 
-`--no-sign` keeps the macOS build reproducible on a runner without an Apple Developer certificate. The resulting DMG is **unsigned and not notarized**; users must right-click the app and choose **Open**, or remove the quarantine attribute. For signed/notarized distribution, remove `--no-sign`, configure Apple signing/notarization secrets and environment variables, and update this workflow and the macOS section of [`BUILDING.md`](BUILDING.md#3-macos).
+`--no-sign` keeps the macOS app unsigned for Gatekeeper/notarization. The **Tauri updater signature** is separate and comes from `TAURI_SIGNING_PRIVATE_KEY`.
 
 ### Publish (`publish`)
 
@@ -52,9 +53,10 @@ The publish job only runs when both platform builds succeed.
 2. Uses [`softprops/action-gh-release`](https://github.com/softprops/action-gh-release) to create or update the release for:
    - `inputs.release_tag` for manual runs, or
    - `github.ref_name` for tag pushes.
-3. Uploads the Windows MSI and macOS DMG, overwriting existing assets with the same names.
+3. Merges platform `latest.json` files into a single `latest.json` (in-app updater endpoint).
+4. Uploads installers, updater artifacts, and `latest.json`.
 
-No repository secrets are required for unsigned builds; the workflow uses the automatic `GITHUB_TOKEN` with `contents: write` permission declared in the YAML.
+Required repository secrets for updater signing: `TAURI_SIGNING_PRIVATE_KEY` (and optionally `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). The workflow uses the automatic `GITHUB_TOKEN` with `contents: write`.
 
 ## Release checklist (new version)
 
@@ -93,13 +95,16 @@ No repository secrets are required for unsigned builds; the workflow uses the au
    - The publish job appears after both build jobs succeed.
    - Release page: `https://github.com/<owner>/<repo>/releases`.
    - Expected assets:
-     - `MarkFlow_<version>_x64_en-US.msi`
+     - `MarkFlow_<version>_x64-setup.exe` (NSIS installer)
+     - `MarkFlow_<version>_x64-setup.nsis.zip` + `.sig` (updater payload)
+     - `MarkFlow.app.tar.gz` + `.sig` (macOS updater payload)
+     - `latest.json` (updater manifest)
      - `MarkFlow_<version>_universal.dmg` (the exact architecture suffix is produced by Tauri)
 
 5. **Verify the artifacts** (optional):
 
    ```powershell
-   Get-FileHash .\MarkFlow_<version>_x64_en-US.msi -Algorithm SHA256
+   Get-FileHash .\MarkFlow_<version>_x64-setup.exe -Algorithm SHA256
    ```
 
    ```bash
@@ -139,8 +144,8 @@ Use **Actions → Release MarkFlow → Run workflow** with `release_tag` left em
 If you need to build without CI, see [`BUILDING.md`](BUILDING.md):
 
 ```powershell
-# Windows MSI
-npx --yes @tauri-apps/cli@2.10.1 build --bundles msi
+# Windows NSIS (updater-compatible)
+npx --yes @tauri-apps/cli@2.10.1 build --bundles nsis
 ```
 
 ```bash
@@ -148,4 +153,4 @@ npx --yes @tauri-apps/cli@2.10.1 build --bundles msi
 npx --yes @tauri-apps/cli@2.10.1 build --target universal-apple-darwin --bundles dmg
 ```
 
-Local Windows GNU builds write to `src-tauri\target\x86_64-pc-windows-gnu\release\bundle\msi\`; local MSVC builds and CI write to `src-tauri\target\release\bundle\msi\`. macOS universal output is under `src-tauri/target/universal-apple-darwin/release/bundle/dmg/`.
+Local Windows builds write under `src-tauri\target\release\bundle\nsis\` (MSVC/CI) or the GNU target equivalent. macOS universal output is under `src-tauri/target/universal-apple-darwin/release/bundle/`.

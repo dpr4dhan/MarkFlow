@@ -43,6 +43,80 @@
     main: document.querySelector(".main"),
   };
 
+  // ---------- In-app updater ----------
+  const updateUi = {
+    banner: document.getElementById("updateBanner"),
+    title: document.getElementById("updateBannerTitle"),
+    detail: document.getElementById("updateBannerDetail"),
+    install: document.getElementById("btnUpdateInstall"),
+    later: document.getElementById("btnUpdateLater"),
+  };
+  let pendingUpdate = null;
+  let installingUpdate = false;
+
+  function showUpdateBanner(title, detail, showActions) {
+    if (!updateUi.banner) return;
+    updateUi.title.textContent = title;
+    updateUi.detail.textContent = detail || "";
+    updateUi.install.style.display = showActions ? "" : "none";
+    updateUi.later.textContent = showActions ? "Later" : "Close";
+    updateUi.banner.classList.remove("hidden");
+  }
+
+  function hideUpdateBanner() {
+    if (!updateUi.banner) return;
+    updateUi.banner.classList.add("hidden");
+  }
+
+  async function checkForUpdates(options) {
+    const silent = !!(options && options.silent);
+    if (!hasTauri() || installingUpdate) return;
+    if (!silent) setStatus("Checking for updates…", "ok");
+    try {
+      const info = await invoke("check_for_update");
+      if (info && info.version) {
+        pendingUpdate = info;
+        const note = info.body ? String(info.body).trim().slice(0, 180) : "A new version of MarkFlow is ready to install.";
+        showUpdateBanner("Update available: v" + info.version, note, true);
+        setStatus("Update v" + info.version + " available", "ok");
+      } else {
+        pendingUpdate = null;
+        if (!silent) {
+          showUpdateBanner("You're up to date", "MarkFlow is running the latest version.", false);
+          setStatus("Up to date", "ok");
+        }
+      }
+    } catch (err) {
+      const msg = errorMessage(err);
+      if (!silent) {
+        showUpdateBanner("Update check failed", msg, false);
+        setStatus("Update check failed: " + msg, "error");
+      } else {
+        console.debug("Update check skipped:", err);
+      }
+    }
+  }
+
+  async function installUpdate() {
+    if (!hasTauri() || installingUpdate) return;
+    installingUpdate = true;
+    if (updateUi.install) { updateUi.install.disabled = true; updateUi.install.textContent = "Installing…"; }
+    if (updateUi.later) updateUi.later.disabled = true;
+    setStatus("Downloading and installing update…", "ok");
+    showUpdateBanner("Installing update…", "MarkFlow will restart when the update is ready.", false);
+    try {
+      await invoke("install_update");
+      setStatus("Update installed. Restarting…", "ok");
+    } catch (err) {
+      installingUpdate = false;
+      if (updateUi.install) { updateUi.install.disabled = false; updateUi.install.textContent = "Restart to update"; }
+      if (updateUi.later) updateUi.later.disabled = false;
+      const msg = errorMessage(err);
+      showUpdateBanner("Update failed", msg, true);
+      setStatus("Update failed: " + msg, "error");
+    }
+  }
+
   // ---------- Tauri bridge ----------
   const hasTauri = () => !!(window.__TAURI__ && window.__TAURI__.core);
 
@@ -1197,6 +1271,7 @@
     await listen("new-file", () => { newDocument(); });
     await listen("save-file", () => { saveDocument(); });
     await listen("save-file-as", () => { saveDocumentAs(); });
+    await listen("check-updates", () => { checkForUpdates({ silent: false }); });
   }
 
   function wireUi() {
@@ -1206,6 +1281,8 @@
     el.btnPreview.addEventListener("click", () => setView("preview", { focus: false }));
     el.btnSource.addEventListener("click", () => setView("source", { focus: true }));
     el.btnCopy.addEventListener("click", copySource);
+    if (updateUi.install) updateUi.install.addEventListener("click", installUpdate);
+    if (updateUi.later) updateUi.later.addEventListener("click", hideUpdateBanner);
 
     el.sourceInput.addEventListener("input", handleSourceInput);
     el.sourceInput.addEventListener("scroll", syncSourceScroll);
@@ -1321,6 +1398,8 @@
       await wireTauriEvents();
       const loaded = await loadLaunchDocument();
       if (!loaded) setStatus("Ready", "ok");
+      // Silent startup update check (non-blocking).
+      checkForUpdates({ silent: true });
     } else {
       setStatus("Browser preview", "ok");
       const hint = el.preview.querySelector(".empty-state p");

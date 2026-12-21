@@ -1,6 +1,6 @@
 [package]
 name = "markflow"
-version = "0.2.0"
+version = "0.3.0"
 description = "MarkFlow - A lightweight cross-platform Markdown editor and viewer"
 authors = ["MarkFlow"]
 edition = "2021"
@@ -15,6 +15,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 comrak = { version = "0.35", default-features = false, features = ["syntect"] }

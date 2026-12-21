@@ -80,17 +80,17 @@ cargo tauri dev
 **Release build**
 
 ```powershell
-npx --yes @tauri-apps/cli@2.10.1 build --bundles msi
+npx --yes @tauri-apps/cli@2.10.1 build --bundles nsis
 # or:
 cargo tauri build --bundles msi
 ```
 
 **Outputs (MSVC)**
 
-- Installer: `src-tauri\target\release\bundle\msi\MarkFlow_<version>_x64_en-US.msi`
+- Installer: `src-tauri\target\release\bundle\nsis\MarkFlow_<version>_x64-setup.exe` (plus updater .nsis.zip / .sig when createUpdaterArtifacts is enabled)
 - Portable executable: `src-tauri\target\release\markflow.exe`
 
-> The locale suffix in the MSI name may vary with your Windows language/settings. Use `--bundles nsis` instead of `msi` if you prefer an NSIS setup executable (requires NSIS tooling).
+> Use `--bundles msi` only if you need an MSI (requires WiX v3). The in-app updater flow is built around the NSIS bundle.
 
 ### 2.2 GNU / MinGW-w64 toolchain (alternative)
 
@@ -119,12 +119,12 @@ This repository's Windows development environment used WinLibs MinGW-w64 with th
 
    The template uses `x86_64-w64-mingw32-gcc.exe` and `ar.exe` from `PATH` and sets `target = "x86_64-pc-windows-gnu"`. If the tools are not first on `PATH`, edit `src-tauri\.cargo\config.toml` to use absolute paths — see the comments inside the template. This local file is gitignored so every developer can point to their own toolchain.
 
-4. **WiX Toolset v3** — same requirement as the MSVC MSI build: make `candle.exe` and `light.exe` available on `PATH`.
+4. **NSIS** — required for the default updater-compatible Windows build (--bundles nsis). WiX v3 is only needed for optional MSI builds.
 
 **Release build**
 
 ```powershell
-npx --yes @tauri-apps/cli@2.10.1 build --bundles msi
+npx --yes @tauri-apps/cli@2.10.1 build --bundles nsis
 # or:
 cargo tauri build --bundles msi
 ```
@@ -133,19 +133,19 @@ cargo tauri build --bundles msi
 
 Because the build target is explicit, artifacts land under the target-triple directory:
 
-- Installer: `src-tauri\target\x86_64-pc-windows-gnu\release\bundle\msi\MarkFlow_<version>_x64_en-US.msi`
+- Installer: `src-tauri\target\x86_64-pc-windows-gnu\release\bundle\nsis\MarkFlow_<version>_x64-setup.exe`
 - Portable executable: `src-tauri\target\x86_64-pc-windows-gnu\release\markflow.exe`
 
 **Known benign GNU warnings**
 
-- `linker stderr: ... .rsrc merge failure: multiple non-default manifests` — emitted by GNU `ld` while merging Windows resources; the exe and MSI are still produced correctly.
+- `linker stderr: ... .rsrc merge failure: multiple non-default manifests` — emitted by GNU `ld` while merging Windows resources; the exe/installer is still produced correctly.
 - `STATIC_VCRUNTIME is deprecated` — Tauri build-script notice; it does not affect the result.
 
 To return to MSVC builds later, delete or rename the local `src-tauri\.cargo\config.toml` and run the MSVC commands in section 2.1.
 
 ### 2.3 Windows file associations
 
-The MSI installer registers `.md`, `.markdown`, `.mdown`, `.mkd`, and `.mkdn` file associations under `MarkFlow.<ext>` ProgIDs. After installing, right-click a Markdown file → **Open with** → **Choose another app** → **MarkFlow** → **Always**. The portable `markflow.exe` does not register associations on its own. Reinstall the MSI after changing branding/version so Windows refreshes the registry entries.
+The Windows installer registers `.md`, `.markdown`, `.mdown`, `.mkd`, and `.mkdn` file associations under `MarkFlow.<ext>` ProgIDs. After installing, right-click a Markdown file → **Open with** → **Choose another app** → **MarkFlow** → **Always**. The portable `markflow.exe` does not register associations on its own. Reinstall the installer after changing branding/version so Windows refreshes the registry entries.
 
 ## 3. macOS
 
@@ -337,7 +337,7 @@ npx --yes @tauri-apps/cli@2.10.1 build
 
 Tauri desktop bundles are tied to the host OS and its native WebView:
 
-- **Windows** bundles (MSI/NSIS) → build on Windows.
+- **Windows** bundles (NSIS/MSI) → build on Windows.
 - **macOS** bundles (`.app` / `.dmg`) → build on macOS.
 - **Linux** bundles (`.deb` / `.AppImage` / `.rpm`) → build on Linux.
 
@@ -345,7 +345,7 @@ Cross-compiling desktop bundles from one OS to another is not supported reliably
 
 | Runner | Build command |
 | --- | --- |
-| `windows-latest` | Install Rust + WiX v3, then `npx --yes @tauri-apps/cli@2.10.1 build --bundles msi` |
+| `windows-latest` | Install Rust + NSIS, then `npx --yes @tauri-apps/cli@2.10.1 build --bundles nsis` (with updater signing secrets) |
 | `macos-latest` | `npx --yes @tauri-apps/cli@2.10.1 build` |
 | `ubuntu-22.04` | Install the Debian dependencies above, then `npx --yes @tauri-apps/cli@2.10.1 build --bundles deb appimage` |
 
@@ -357,8 +357,9 @@ The generated bundles are under `src-tauri/target/.../release/bundle/` as descri
 | --- | --- |
 | `error: linker 'link.exe' not found` on Windows | MSVC Build Tools are not installed or you are not in a developer environment. Install the **Desktop development with C++** workload, open a new terminal, or use the GNU toolchain in section 2.2. |
 | `failed to run custom build command` mentioning `WebView2` on Windows | WebView2 Runtime or the Windows SDK/WebView2 loader is missing. Install the Evergreen WebView2 Runtime and Build Tools. |
-| MSI bundling fails with `candle` / `light` not found | Install WiX Toolset v3 and ensure `candle.exe` and `light.exe` are on `PATH`. WiX v4+ is not a drop-in replacement for v3 tools. |
-| GNU build warns `.rsrc merge failure: multiple non-default manifests` | Benign GNU `ld` warning in this setup; the exe and MSI still complete. Check the exit code and output files. |
+| NSIS bundling fails | Install NSIS and ensure makensis is on PATH. |
+| MSI bundling fails with `candle` / `light` not found | Install WiX Toolset v3 and ensure `candle.exe` and `light.exe` are on `PATH` (only needed for optional MSI builds). |
+| GNU build warns `.rsrc merge failure: multiple non-default manifests` | Benign GNU `ld` warning in this setup; the exe/installer still completes. Check the exit code and output files. |
 | GNU build warns `STATIC_VCRUNTIME is deprecated` | Benign Tauri build-script notice; no action required. |
 | Cargo tries to build for `x86_64-pc-windows-gnu` unexpectedly, or fails linking on non-Windows | A machine-local `src-tauri/.cargo/config.toml` exists and forces the target. Delete/rename it (it is gitignored) or copy the template only on Windows GNU setups. |
 | `WebKitGTK 4.1 not found` / `webkit2gtk-4.1` pkg-config error on Linux | Install the `webkit2gtk-4.1` development package for your distro. Confirm with `pkg-config --modversion webkit2gtk-4.1`. |

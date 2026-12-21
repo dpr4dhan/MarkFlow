@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_updater::UpdaterExt;
 
 mod markdown;
 
@@ -19,6 +20,13 @@ pub struct Document {
 #[derive(Serialize, Clone)]
 struct OpenedPayload {
     path: String,
+}
+
+#[derive(Serialize, Clone)]
+struct UpdateInfo {
+    version: String,
+    body: Option<String>,
+    date: Option<String>,
 }
 
 #[derive(Default)]
@@ -176,6 +184,36 @@ fn emit_open(app: &tauri::AppHandle, path: PathBuf) {
     }
 }
 
+#[tauri::command]
+async fn check_for_update(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, String> {
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let update = updater.check().await.map_err(|e| e.to_string())?;
+    Ok(update.map(|u| UpdateInfo {
+        version: u.version,
+        body: u.body,
+        date: u.date.map(|d| d.to_string()),
+    }))
+}
+
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "No update available.".to_string())?;
+
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // On Windows the installer exits the app automatically. Restart is a no-op there
+    // but needed on macOS/Linux after a successful install.
+    app.restart();
+}
+
 fn build_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let new = MenuItem::with_id(app, "new", "New", true, Some("CmdOrCtrl+N"))?;
     let open = MenuItem::with_id(app, "open", "Open...", true, Some("CmdOrCtrl+O"))?;
@@ -187,15 +225,27 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         true,
         Some("CmdOrCtrl+Shift+S"),
     )?;
+    let check_updates = MenuItem::with_id(app, "check-updates", "Check for Updates...", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, Some("CmdOrCtrl+Q"))?;
     let sep = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
 
     let file_menu = Submenu::with_items(
         app,
         "File",
         true,
-        &[&new, &open, &sep, &save, &save_as, &sep2, &quit],
+        &[
+            &new,
+            &open,
+            &sep,
+            &save,
+            &save_as,
+            &sep2,
+            &check_updates,
+            &sep3,
+            &quit,
+        ],
     )?;
 
     let cut = PredefinedMenuItem::cut(app, None)?;
@@ -234,6 +284,8 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(AppState::default())
         .setup(|app| {
             let menu = build_menu(app.handle())?;
@@ -265,6 +317,9 @@ pub fn run() {
             }
             "save-as" => {
                 let _ = app.emit("save-file-as", ());
+            }
+            "check-updates" => {
+                let _ = app.emit("check-updates", ());
             }
             "quit" | "quit_mac" => {
                 let dirty = app.state::<AppState>().dirty.load(Ordering::SeqCst);
@@ -311,7 +366,9 @@ pub fn run() {
             set_dirty,
             pick_open_file,
             pick_save_file,
-            confirm_discard
+            confirm_discard,
+            check_for_update,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

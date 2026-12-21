@@ -19,12 +19,12 @@ MarkFlow renders GitHub-flavored Markdown with local syntax highlighting, lets y
 - **Monochrome themes** — Deep Black dark mode is the default; a strict light inverse is available via the theme toggle and persisted locally.
 - **Bundled fonts** — Inter for UI and prose, JetBrains Mono for code. No network connection is needed at runtime.
 - **Safe rendering** — raw HTML inside Markdown is escaped; file writes are explicit (Save / Save As).
-- **Native desktop shell** — native menu, keyboard shortcuts, drag-and-drop, and Windows MSI installer with file associations.
+- **Native desktop shell** — native menu, keyboard shortcuts, drag-and-drop, Windows installer with file associations, and in-app updates.
 ## Platform support
 
 | Platform | Bundle(s) | Notes |
 | --- | --- | --- |
-| **Windows 10/11 x64** | MSI installer, portable `.exe` | Built and smoke-tested in this repository. MSI registers file associations. |
+| **Windows 10/11 x64** | NSIS installer, portable `.exe` | Built and smoke-tested in this repository. Installer registers file associations; in-app updates supported. |
 | **macOS 11+** | `.app`, `.dmg` | Uses the system WKWebView. Build on macOS with Xcode Command Line Tools. |
 | **Linux** | `.deb`, `.AppImage`, `.rpm` | Uses WebKitGTK 4.1. Build on Linux with the Tauri v2 system dependencies. |
 
@@ -40,9 +40,9 @@ The release build is produced at:
 src-tauri\target\x86_64-pc-windows-gnu\release\bundle\msi\MarkFlow_0.1.1_x64_en-US.msi
 ```
 
-(MSVC builds write to `src-tauri\target\release\bundle\msi\` instead.) Install the MSI to register shortcuts and Markdown file associations.
+(MSVC builds write to `src-tauri\target\release\bundle\nsis\` instead.) Install the NSIS installer to register shortcuts and Markdown file associations.
 
-To publish the Windows MSI and macOS DMG automatically on GitHub, push a `v*` tag — see [`docs/RELEASING.md`](docs/RELEASING.md) and [`.github/workflows/release.yml`](.github/workflows/release.yml).
+To publish release builds (Windows NSIS + macOS DMG) and the in-app updater manifest automatically on GitHub, push a `v*` tag — see [`docs/RELEASING.md`](docs/RELEASING.md) and [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
 ### Build from source
 
@@ -56,10 +56,10 @@ npx --yes @tauri-apps/cli@2.10.1 dev
 npx --yes @tauri-apps/cli@2.10.1 build
 ```
 
-Windows MSI only:
+Windows NSIS (updater-compatible):
 
 ```powershell
-npx --yes @tauri-apps/cli@2.10.1 build --bundles msi
+npx --yes @tauri-apps/cli@2.10.1 build --bundles nsis
 ```
 
 If you prefer a globally installed CLI instead of `npx`:
@@ -90,7 +90,7 @@ Platform prerequisites and full per-OS instructions live in [`docs/BUILDING.md`]
 
   With the Windows GNU toolchain, the executable is under `src-tauri\target\x86_64-pc-windows-gnu\release\markflow.exe`.
 
-The Open dialog accepts `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, `.mdx`, and `.txt`. The installed Windows MSI registers `.md`, `.markdown`, `.mdown`, `.mkd`, and `.mkdn` associations.
+The Open dialog accepts `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, `.mdx`, and `.txt`. The installed Windows app registers `.md`, `.markdown`, `.mdown`, `.mkd`, and `.mkdn` associations.
 
 ### Keyboard shortcuts
 
@@ -135,7 +135,7 @@ The brand lockup pairs the squircle **M↓** app icon with **MarkFlow** (`Mark` 
 .
 ├── .github/
 │   └── workflows/
-│       └── release.yml              # Auto-build Windows MSI + macOS DMG and publish releases
+│       └── release.yml              # Auto-build Windows NSIS + macOS updater artifacts and publish releases
 ├── assets/                          # Brand sources, guideline, icon master
 │   ├── markflow-icon-source.png     # Original icon reference
 │   ├── markflow-icon-master.png     # Masked squircle icon master
@@ -145,7 +145,7 @@ The brand lockup pairs the squircle **M↓** app icon with **MarkFlow** (`Mark` 
 │   ├── ARCHITECTURE.md              # How the app works and where to extend it
 │   ├── BUILDING.md                  # Build from source on Windows, macOS, Linux
 │   ├── DESIGN.md                    # Design system implementation in CSS
-│   └── RELEASING.md                 # Automated GitHub Releases (Windows MSI + macOS DMG)
+│   └── RELEASING.md                 # Automated GitHub Releases (Windows NSIS + macOS + updater manifest)
 ├── src/                             # Vanilla HTML/CSS/JS frontend
 │   ├── fonts/                       # Inter Variable + JetBrains Mono (OFL)
 │   ├── app.js                       # UI state, file loading, source highlighting
@@ -171,15 +171,15 @@ The brand lockup pairs the squircle **M↓** app icon with **MarkFlow** (`Mark` 
 
 Build output such as `src-tauri/target/`, generated Tauri schemas, and machine-specific Cargo configuration are ignored by git.
 
-## Windows MSI and "Open with"
+## Windows installer and "Open with"
 
-The MSI installer registers MarkFlow as an available handler for `.md`, `.markdown`, `.mdown`, `.mkd`, and `.mkdn`. After installing the new MSI, right-click a Markdown file → **Open with** → **Choose another app** → **MarkFlow** → **Always**. The portable `markflow.exe` does not register associations by itself; if you switch branding or rebuild the MSI, reinstall the new MSI so the registry entries are refreshed.
+The Windows installer registers MarkFlow as an available handler for `.md`, `.markdown`, `.mdown`, `.mkd`, and `.mkdn`. After installing, right-click a Markdown file → **Open with** → **Choose another app** → **MarkFlow** → **Always**. The portable `markflow.exe` does not register associations by itself; reinstall the new installer after rebuilding so registry entries are refreshed.
 
 ## Status and limitations
 
 - **Editing model (v0.1.x+)**: Markdown is the source of truth. Preview edits commit the enclosing top-level block's raw Markdown; Source edits the full document with a debounced live preview. Saves are explicit (no autosave).
-- **Platform builds**: Windows has been built and smoke-tested locally, and CI publishes the Windows MSI. The macOS DMG is built by CI on a macOS runner as a universal app; it is unsigned and not notarized, so on first launch use right-click → **Open** (or remove the quarantine attribute). Linux is supported by the same Tauri v2 project and documented in the build guide.
-- **File associations**: Verified for the Windows MSI. Desktop packages for other platforms are generated by Tauri from the same bundle metadata where supported.
+- **Platform builds**: Windows and macOS release artifacts are built by CI (Windows NSIS updater installer + macOS universal DMG/app). The macOS app is unsigned/not notarized, so on first launch use right-click → **Open** (or remove quarantine). Linux is supported by the same Tauri v2 project and documented in the build guide.
+- **File associations**: Verified for the Windows installer. Desktop packages for other platforms are generated by Tauri from the same bundle metadata where supported.
 - **External links**: Link clicks attempt to open outside the viewer; availability depends on the desktop shell integration.
 - **Known v1 limits**: No file watcher/auto-reload, no cross-block undo history, no front-matter field editor, and close/quit confirmation is Discard/Cancel (no Save action in that dialog).
 
