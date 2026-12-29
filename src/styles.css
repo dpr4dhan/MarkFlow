@@ -381,6 +381,7 @@ img {
 .doc-shell {
   width: 100%;
   max-width: 960px;
+  min-height: max-content; /* grow with the document so the border encloses it */
   margin: 0 auto;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -433,7 +434,6 @@ img {
   flex: 1;
   display: flex;
   flex-direction: column;
-  min-height: 0;
 }
 
 /* ============================================================
@@ -1085,6 +1085,7 @@ img {
 }
 
 .source-editor {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   flex: 1;
@@ -1106,6 +1107,9 @@ img {
 }
 
 .source-pre {
+  /* Out of flow: the textarea scrolls, so the page must not grow to fit this. */
+  position: absolute;
+  inset: 0;
   margin: 0;
   padding: 18px 20px;
   overflow: hidden;

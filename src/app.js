@@ -1431,7 +1431,8 @@
     return null;
   }
 
-  // ---------- Browser fallback ----------\n  let browserFilePickerConfirmed = false;
+  // ---------- Browser fallback ----------
+  let browserFilePickerConfirmed = false;
   function fallbackInline(text) {
     let s = escapeHtml(text);
     s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
