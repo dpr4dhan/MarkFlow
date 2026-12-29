@@ -87,7 +87,7 @@ cargo tauri build --bundles msi
 
 **Outputs (MSVC)**
 
-- Installer: `src-tauri\target\release\bundle\nsis\MarkFlow_<version>_x64-setup.exe` (plus updater .nsis.zip / .sig when createUpdaterArtifacts is enabled)
+- Installer: `src-tauri\target\release\bundle\nsis\MarkFlow_<version>_x64-setup.exe` (plus a `.exe.sig` updater signature when createUpdaterArtifacts is enabled)
 - Portable executable: `src-tauri\target\release\markflow.exe`
 
 > Use `--bundles msi` only if you need an MSI (requires WiX v3). The in-app updater flow is built around the NSIS bundle.

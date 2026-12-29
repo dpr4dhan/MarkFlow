@@ -4,7 +4,7 @@ MarkFlow publishes release artifacts through GitHub Actions:
 
 - **Windows NSIS installer** built on `windows-latest` with the MSVC Rust toolchain and NSIS (updater-compatible)
 - **macOS DMG + updater bundle** built on `macos-latest` as a universal app (unsigned DMG; signed updater archive)
-- **latest.json** updater manifest merged from platform builds and published to the GitHub Release
+- **latest.json** updater manifest created from the signed builds and published to the GitHub Release
 
 Workflow file: [`.github/workflows/release.yml`](../.github/workflows/release.yml)
 
@@ -25,11 +25,11 @@ The publish job only runs when both platform builds succeed.
 1. Checks out the repository and installs Node.js 22.
 2. Installs Rust stable with the `x86_64-pc-windows-msvc` target.
 3. Installs NSIS.
-4. Builds with updater signing env vars set (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`):
+4. Builds with updater signing env var set (`TAURI_SIGNING_PRIVATE_KEY`):
    ```bash
    npx --yes @tauri-apps/cli@2.10.1 build --bundles nsis --config src-tauri/tauri.conf.json
    ```
-5. Uploads the NSIS installer + updater zip/sig + platform `latest.json` artifacts.
+5. Uploads the NSIS installer and its `.sig` (the installer is also the updater payload).
 
 ### macOS DMG + updater (`macos-dmg`)
 
@@ -40,12 +40,11 @@ The publish job only runs when both platform builds succeed.
    npx --yes @tauri-apps/cli@2.10.1 build \
      --target universal-apple-darwin \
      --bundles dmg,app \
-     --config src-tauri/tauri.conf.json \
-     --no-sign
+     --config src-tauri/tauri.conf.json
    ```
-4. Uploads the DMG, `.app.tar.gz` + `.sig`, and platform `latest.json` artifacts.
+4. Uploads the DMG and `.app.tar.gz` + `.sig`.
 
-`--no-sign` keeps the macOS app unsigned for Gatekeeper/notarization. The **Tauri updater signature** is separate and comes from `TAURI_SIGNING_PRIVATE_KEY`.
+The macOS app is not Developer ID signed or notarized because no Apple certificate is configured. Do not pass `--no-sign`: it also skips the updater signature. The **Tauri updater signature** is separate and comes from `TAURI_SIGNING_PRIVATE_KEY`.
 
 ### Publish (`publish`)
 
@@ -53,10 +52,10 @@ The publish job only runs when both platform builds succeed.
 2. Uses [`softprops/action-gh-release`](https://github.com/softprops/action-gh-release) to create or update the release for:
    - `inputs.release_tag` for manual runs, or
    - `github.ref_name` for tag pushes.
-3. Merges platform `latest.json` files into a single `latest.json` (in-app updater endpoint).
+3. Creates `latest.json` (in-app updater endpoint) from the signed assets, failing if one is missing or the tag does not match the app version.
 4. Uploads installers, updater artifacts, and `latest.json`.
 
-Required repository secrets for updater signing: `TAURI_SIGNING_PRIVATE_KEY` (and optionally `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). The workflow uses the automatic `GITHUB_TOKEN` with `contents: write`.
+Required repository secrets for updater signing: `TAURI_SIGNING_PRIVATE_KEY` (a key without a password; for one with a password, also pass `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in the workflow). The workflow uses the automatic `GITHUB_TOKEN` with `contents: write`.
 
 ## Release checklist (new version)
 
@@ -96,7 +95,7 @@ Required repository secrets for updater signing: `TAURI_SIGNING_PRIVATE_KEY` (an
    - Release page: `https://github.com/<owner>/<repo>/releases`.
    - Expected assets:
      - `MarkFlow_<version>_x64-setup.exe` (NSIS installer)
-     - `MarkFlow_<version>_x64-setup.nsis.zip` + `.sig` (updater payload)
+     - `MarkFlow_<version>_x64-setup.exe.sig` (updater signature)
      - `MarkFlow.app.tar.gz` + `.sig` (macOS updater payload)
      - `latest.json` (updater manifest)
      - `MarkFlow_<version>_universal.dmg` (the exact architecture suffix is produced by Tauri)
@@ -137,7 +136,7 @@ Use **Actions → Release MarkFlow → Run workflow** with `release_tag` left em
 - **Actions enabled**: Settings → Actions → General → Actions permissions must allow actions.
 - **Workflow permissions**: The workflow requests `contents: write` in YAML. If an organization policy overrides token permissions, set Settings → Actions → General → Workflow permissions → **Read and write permissions**.
 - **Tags**: The tag should match the version in `tauri.conf.json` / `Cargo.toml` (for example tag `v0.1.1` ↔ version `0.1.1`) so the release and installer filenames stay consistent.
-- **macOS signing**: The default workflow produces an unsigned DMG. If you configure Apple signing/notarization, add the required secrets and remove `--no-sign` from the macOS build step.
+- **macOS signing**: The default workflow produces an unsigned DMG. If you configure Apple signing/notarization, add the required secrets to the macOS build step.
 
 ## Manual release path (local)
 
