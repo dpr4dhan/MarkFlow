@@ -102,6 +102,7 @@ body {
   margin: 0;
   padding: 0;
   height: 100%;
+  touch-action: pan-x pan-y; /* no native touchscreen zoom of the whole window */
 }
 
 body {
@@ -392,6 +393,15 @@ img {
 
 .has-document .doc-shell {
   zoom: var(--doc-zoom, 1);
+}
+
+/* While pinching, the page is one GPU layer that is only scaled (see app.js). */
+.main.is-pinching {
+  overflow-x: hidden;
+}
+
+.main.is-pinching .doc-shell {
+  will-change: transform;
 }
 
 .doc-header {

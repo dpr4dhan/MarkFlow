@@ -114,7 +114,7 @@ The empty state lockup uses an 86px icon (64px on narrow screens) with a 22px ga
 - **Segmented toggle**: 8px-radius container with a 1px `--line-strong` border; active tab is inverted (white fill, black text). Inactive tabs are Neutral Gray and brighten on hover.
 - **Document shell**: centered max-width 960px surface with 1px hairline border and 14px radius. Layout is flat: no drop shadows, no backdrop blur, no gradients.
 - **Table of contents**: 248px column on `--canvas` with a 1px `--line` separator, tracked `CONTENTS` label, 12.5px Neutral Gray entries indented 12px per level; the current section is white on `--surface-2`. Below 1000px it becomes a 30px edge rail with a flat 280px flyout.
-- **Zoom**: CSS `zoom` on the document shell only, via `--doc-zoom`; controls sit at the right of the status bar while a document is open.
+- **Zoom**: CSS `zoom` on the document shell only, via `--doc-zoom`; controls sit at the right of the status bar while a document is open. Buttons, keys, and the mouse wheel step through fixed levels; trackpad pinches are continuous and centered on the pointer: the page is scaled with a transform during the gesture and reflowed once when it ends.
 - **Document header**: tracked uppercase kicker, large title, monospaced path subtitle, separated from content by a 1px rule.
 - **Empty state**: vertically centered brand lockup (icon + wordmark + subtitle), a short 44px hairline rule, heading "Open a Markdown file", hint text with keycap-style `.kbd`/`Ctrl` `O` hints, and a white primary **Open file** button.
 - **Error state**: flat rounded error mark containing an outlined warning glyph, heading, message, optional monospaced detail path, and primary Open button; the lockup is hidden.

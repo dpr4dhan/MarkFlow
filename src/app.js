@@ -41,6 +41,7 @@
     statusRight: document.getElementById("statusRight"),
     dropOverlay: document.getElementById("dropOverlay"),
     main: document.querySelector(".main"),
+    docShell: document.querySelector(".doc-shell"),
     toc: document.getElementById("toc"),
     tocRail: document.getElementById("tocRail"),
     tocList: document.getElementById("tocList"),
@@ -428,11 +429,17 @@
   const ZOOM_KEY = "mdviewer.zoom";
   const ZOOM_LEVELS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
   let zoomPercent = 100;
+  const ZOOM_MIN = ZOOM_LEVELS[0];
+  const ZOOM_MAX = ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
   let zoomWheelDelta = 0;
+  let ctrlHeld = false;
+  let pinch = null; // { base, zoom, y } while a trackpad pinch is in progress; base is laid out
+  let pinchFrame = 0;
+  let pinchEndTimer = null;
 
   // Engines disagree on whether getBoundingClientRect() inside a CSS-zoomed
   // subtree is in viewport pixels (standard) or unzoomed pixels (older WebKit).
-  let rectsIgnoreZoom = null;
+  let rectsIgnoreZoom = false; // set by initZoom()
 
   function detectRectZoom() {
     const outer = document.createElement("div");
@@ -448,7 +455,6 @@
 
   // Top/bottom of an element inside the document, relative to the scroll area.
   function offsetInMain(node) {
-    if (rectsIgnoreZoom === null) rectsIgnoreZoom = detectRectZoom();
     const scale = rectsIgnoreZoom ? zoomPercent / 100 : 1;
     const rect = node.getBoundingClientRect();
     const mainTop = el.main.getBoundingClientRect().top;
@@ -458,21 +464,28 @@
   function applyZoom() {
     el.app.style.setProperty("--doc-zoom", String(zoomPercent / 100));
     el.btnZoomReset.textContent = `${zoomPercent}%`;
-    el.btnZoomOut.disabled = zoomPercent <= ZOOM_LEVELS[0];
-    el.btnZoomIn.disabled = zoomPercent >= ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
+    el.btnZoomOut.disabled = zoomPercent <= ZOOM_MIN;
+    el.btnZoomIn.disabled = zoomPercent >= ZOOM_MAX;
   }
 
-  function setZoom(percent) {
+  // clientY: keep the content under this point in place (default: top of the page area).
+  function setZoom(percent, clientY) {
+    if (pinch) endPinch();
     if (!state.hasDocument || percent === zoomPercent) return;
 
-    // Keep whatever is at the top of the viewport in place while text reflows.
+    const pointed = typeof clientY === "number";
+    const y = pointed ? clientY - el.main.getBoundingClientRect().top : 0;
+    const oldScale = zoomPercent / 100;
     const sourceTop = el.sourceInput.scrollTop;
+    const sourceOffset = pointed && state.view === "source"
+      ? Math.max(0, y - offsetInMain(el.sourceInput).top) / oldScale
+      : 0;
     let anchor = null;
     let before = null;
-    if (state.view === "preview" && el.main.scrollTop > 0) {
+    if (state.view === "preview" && (pointed || el.main.scrollTop > 0)) {
       for (const child of el.preview.children) {
         const box = offsetInMain(child);
-        if (box.bottom > 0 && box.bottom > box.top) {
+        if (box.bottom > y && box.bottom > box.top) {
           anchor = child;
           before = box;
           break;
@@ -487,11 +500,15 @@
     if (anchor) {
       const box = offsetInMain(anchor);
       const growth = (box.bottom - box.top) / (before.bottom - before.top);
-      const wanted = before.top < 0 ? before.top * growth : before.top;
+      const distance = before.top - y;
+      const wanted = y + (distance < 0 ? distance * growth : distance);
       el.main.scrollTop += box.top - wanted;
     }
     if (state.view === "source") {
-      el.sourceInput.scrollTop = sourceTop;
+      const newOffset = pointed
+        ? Math.max(0, y - offsetInMain(el.sourceInput).top) / (percent / 100)
+        : 0;
+      el.sourceInput.scrollTop = sourceTop + sourceOffset - newOffset;
       syncSourceScroll();
     }
     if (state.activeBlock) autoGrowBlock(state.activeBlock);
@@ -499,6 +516,7 @@
   }
 
   function stepZoom(direction) {
+    if (pinch) endPinch();
     const next = direction > 0
       ? ZOOM_LEVELS.find((level) => level > zoomPercent)
       : ZOOM_LEVELS.filter((level) => level < zoomPercent).pop();
@@ -506,15 +524,75 @@
   }
 
   function initZoom() {
+    rectsIgnoreZoom = detectRectZoom();
     let saved = NaN;
     try { saved = Number(localStorage.getItem(ZOOM_KEY)); } catch (_) { /* ignore */ }
-    if (ZOOM_LEVELS.includes(saved)) zoomPercent = saved;
+    if (saved >= ZOOM_MIN && saved <= ZOOM_MAX) zoomPercent = Math.round(saved);
     applyZoom();
+  }
+
+  // Reflowing a long document takes far longer than a frame, so a pinch only
+  // scales the page on the compositor; the real zoom is laid out once at the end.
+  function startPinch(e) {
+    if (pinch) endPinch();
+    if (!state.hasDocument) return;
+    pinch = { base: zoomPercent, zoom: zoomPercent, y: e.clientY };
+    const rect = el.docShell.getBoundingClientRect();
+    const scale = rectsIgnoreZoom ? 1 : zoomPercent / 100;
+    const x = (e.clientX - rect.left) / scale;
+    const y = (e.clientY - rect.top) / scale;
+    el.docShell.style.transformOrigin = `${x}px ${y}px`;
+    el.main.classList.add("is-pinching");
+  }
+
+  function pinchTo(zoom) {
+    pinch.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
+    if (pinchFrame) return;
+    pinchFrame = requestAnimationFrame(() => {
+      pinchFrame = 0;
+      if (!pinch) return;
+      el.docShell.style.transform = `scale(${pinch.zoom / pinch.base})`;
+      el.btnZoomReset.textContent = `${Math.round(pinch.zoom)}%`;
+    });
+  }
+
+  function endPinch() {
+    clearTimeout(pinchEndTimer);
+    cancelAnimationFrame(pinchFrame);
+    pinchFrame = 0;
+    if (!pinch) return;
+    const { zoom, y } = pinch;
+    pinch = null;
+    el.docShell.style.transform = "";
+    el.docShell.style.transformOrigin = "";
+    el.main.classList.remove("is-pinching");
+    setZoom(Math.round(zoom), y);
+    applyZoom(); // restores the label if the level ended up unchanged
+  }
+
+  // WebKit (macOS) reports trackpad pinches as gesture events.
+  function handleGesture(e) {
+    e.preventDefault();
+    if (e.type === "gesturestart") startPinch(e);
+    if (!pinch) return;
+    if (e.type === "gestureend") endPinch();
+    else pinchTo(pinch.base * e.scale);
   }
 
   function handleZoomWheel(e) {
     if (!e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
+    // Chromium reports trackpad pinches as wheel events flagged ctrlKey although
+    // no key is down, with deltaY = -100 * ln(scale).
+    if (e.ctrlKey && !ctrlHeld && e.deltaMode === 0) {
+      if (!pinch) startPinch(e);
+      if (!pinch) return;
+      const delta = Math.max(-30, Math.min(30, e.deltaY));
+      pinchTo(pinch.zoom * Math.exp(-delta / 100));
+      clearTimeout(pinchEndTimer);
+      pinchEndTimer = setTimeout(endPinch, 200);
+      return;
+    }
     // Accumulate so trackpads don't race through every level.
     const delta = e.deltaMode === 0 ? e.deltaY : e.deltaY * 33;
     if (delta * zoomWheelDelta < 0) zoomWheelDelta = 0;
@@ -1598,6 +1676,13 @@
     el.btnZoomIn.addEventListener("click", () => stepZoom(1));
     el.btnZoomReset.addEventListener("click", () => setZoom(100));
     window.addEventListener("wheel", handleZoomWheel, { passive: false });
+    for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
+      window.addEventListener(type, handleGesture, { passive: false });
+    }
+    const trackCtrl = (e) => { ctrlHeld = e.ctrlKey; };
+    window.addEventListener("keydown", trackCtrl, true);
+    window.addEventListener("keyup", trackCtrl, true);
+    window.addEventListener("blur", () => { ctrlHeld = false; });
     wireToc();
     if (updateUi.install) updateUi.install.addEventListener("click", installUpdate);
     if (updateUi.later) updateUi.later.addEventListener("click", hideUpdateBanner);

@@ -282,6 +282,17 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    // WebView2 only delivers trackpad pinches to the page when its own zoom is
+    // enabled; app.js cancels the native zoom and scales the document instead.
+    // Not set in tauri.conf.json because on macOS/Linux the same option injects
+    // a competing zoom script.
+    #[cfg(windows)]
+    for window in &mut context.config_mut().app.windows {
+        window.zoom_hotkeys_enabled = true;
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -370,7 +381,7 @@ pub fn run() {
             check_for_update,
             install_update
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
 

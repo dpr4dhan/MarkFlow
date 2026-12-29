@@ -80,7 +80,7 @@ Platform prerequisites and full per-OS instructions live in [`docs/BUILDING.md`]
 - **Switch views**: use the **Preview / Source** toggle or `Ctrl/Cmd + 1` and `Ctrl/Cmd + 2`.
 - **Change theme**: click the sun/moon button in the top bar. The choice is stored in `localStorage` under `mdviewer.theme`; with no stored preference MarkFlow starts in the dark theme.
 - **Table of contents**: click a heading to jump to it. The list button in the top bar turns the panel on or off (stored under `mdviewer.toc`).
-- **Zoom**: use the status bar controls, the shortcuts below, or `Ctrl/Cmd` + mouse wheel (stored under `mdviewer.zoom`).
+- **Zoom**: use the status bar controls, the shortcuts below, `Ctrl/Cmd` + mouse wheel, or a trackpad pinch (stored under `mdviewer.zoom`).
 - **Copy source**: switch to **Source** and click **Copy**.
 - **Command line**:
 

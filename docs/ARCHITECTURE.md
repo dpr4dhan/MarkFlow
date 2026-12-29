@@ -174,7 +174,7 @@ When `window.__TAURI__` is unavailable, the app still runs as a static page:
 | Change visual design | `src/styles.css` tokens/components; keep `docs/DESIGN.md` and `assets/markflow-style-guideline.md` in sync |
 | Add keyboard shortcuts | `src/app.js` key handlers and/or native menu accelerators in `lib.rs` |
 | Change table of contents | `src/app.js` `collectHeadings()` / `updateTocMode()` / `jumpToHeading()`; headings come from the rendered preview and its `data-sourcepos` |
-| Change zoom | `src/app.js` `setZoom()`; use `offsetInMain()` instead of raw `getBoundingClientRect()` for positions inside the zoomed document |
+| Change zoom | `src/app.js` `setZoom()`; use `offsetInMain()` instead of raw `getBoundingClientRect()` for positions inside the zoomed document. Windows trackpad pinches also need `zoom_hotkeys_enabled`, set in `lib.rs` `run()` |
 | Change window/bundle metadata | `src-tauri/tauri.conf.json` |
 
 After changing rendering or save behavior, run `cargo test` in `src-tauri/` and smoke-test open/edit/save flows on a real desktop build.
