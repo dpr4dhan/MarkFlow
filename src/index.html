@@ -35,6 +35,10 @@
             </button>
           </div>
 
+          <button class="icon-btn" id="btnToc" title="Table of contents (Ctrl+Shift+O)" aria-label="Table of contents" aria-pressed="false" disabled>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 6h16M8 12h12M12 18h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/></svg>
+          </button>
+
           <button class="icon-btn" id="btnOpen" title="Open file (Ctrl+O)" aria-label="Open file">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l1.8 2h9.2A1.5 1.5 0 0 1 21 9.5v7A1.5 1.5 0 0 1 19.5 18h-15A1.5 1.5 0 0 1 3 16.5v-9Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
           </button>
@@ -50,6 +54,17 @@
           </button>
         </div>
       </header>
+
+      <div class="workspace">
+      <aside class="toc" id="toc" data-mode="hidden" aria-label="Table of contents">
+        <button class="toc-rail" id="tocRail" title="Show contents" aria-label="Show table of contents" aria-expanded="false" aria-controls="tocPanel">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 6h16M8 12h12M12 18h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg>
+        </button>
+        <nav class="toc-panel" id="tocPanel" aria-label="Document headings">
+          <p class="toc-label">CONTENTS</p>
+          <ul class="toc-list" id="tocList"></ul>
+        </nav>
+      </aside>
 
       <main class="main">
         <div class="doc-shell">
@@ -97,10 +112,16 @@
           </div>
         </div>
       </main>
+      </div>
 
       <footer class="statusbar">
         <span id="statusLeft">Ready</span>
         <span id="statusRight" class="status-right"></span>
+        <div class="zoom-control" role="group" aria-label="Document zoom">
+          <button class="zoom-btn" id="btnZoomOut" title="Zoom out (Ctrl+-)" aria-label="Zoom out">&minus;</button>
+          <button class="zoom-btn zoom-value" id="btnZoomReset" title="Reset zoom (Ctrl+0)" aria-label="Reset zoom">100%</button>
+          <button class="zoom-btn" id="btnZoomIn" title="Zoom in (Ctrl++)" aria-label="Zoom in">+</button>
+        </div>
       </footer>
 
       <div class="update-banner hidden" id="updateBanner" role="status" aria-live="polite">

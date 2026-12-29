@@ -16,6 +16,8 @@ MarkFlow renders GitHub-flavored Markdown with local syntax highlighting, lets y
 - **Source editing** — the Source view is a real Markdown editor over a highlighted backdrop, with live preview updates.
 - **Explicit saves** — Save, Save As, and New (Ctrl/Cmd+S, Ctrl/Cmd+Shift+S, Ctrl/Cmd+N), a dirty indicator, and unsaved-change confirmation before destructive actions.
 - **Minimal formatting toolbar** — Bold, Italic, Heading, Link, and Inline code for quick Markdown insertion.
+- **Table of contents** — built from the document's headings, in Preview and Source. It docks beside the page in wide windows, tucks into a hover/click edge rail in narrow ones, and disappears when there are no headings.
+- **Document zoom** — 50–300%, remembered between sessions; the app chrome keeps its size.
 - **Monochrome themes** — Deep Black dark mode is the default; a strict light inverse is available via the theme toggle and persisted locally.
 - **Bundled fonts** — Inter for UI and prose, JetBrains Mono for code. No network connection is needed at runtime.
 - **Safe rendering** — raw HTML inside Markdown is escaped; file writes are explicit (Save / Save As).
@@ -77,6 +79,8 @@ Platform prerequisites and full per-OS instructions live in [`docs/BUILDING.md`]
 - **Open a file**: click **Open file**, drag a Markdown file onto the window, use **File → Open**, or pass a path on the command line.
 - **Switch views**: use the **Preview / Source** toggle or `Ctrl/Cmd + 1` and `Ctrl/Cmd + 2`.
 - **Change theme**: click the sun/moon button in the top bar. The choice is stored in `localStorage` under `mdviewer.theme`; with no stored preference MarkFlow starts in the dark theme.
+- **Table of contents**: click a heading to jump to it. The list button in the top bar turns the panel on or off (stored under `mdviewer.toc`).
+- **Zoom**: use the status bar controls, the shortcuts below, or `Ctrl/Cmd` + mouse wheel (stored under `mdviewer.zoom`).
 - **Copy source**: switch to **Source** and click **Copy**.
 - **Command line**:
 
@@ -99,6 +103,9 @@ The Open dialog accepts `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, `.mdx`, a
 | `Ctrl/Cmd + O` | Open file |
 | `Ctrl/Cmd + 1` | Preview view |
 | `Ctrl/Cmd + 2` | Source view |
+| `Ctrl/Cmd + Shift + O` | Show/hide table of contents |
+| `Ctrl/Cmd + +` / `Ctrl/Cmd + -` | Zoom in / out |
+| `Ctrl/Cmd + 0` | Reset zoom |
 | `Ctrl/Cmd + Q` | Quit (native menu) |
 
 ## Markdown support

@@ -41,6 +41,13 @@
     statusRight: document.getElementById("statusRight"),
     dropOverlay: document.getElementById("dropOverlay"),
     main: document.querySelector(".main"),
+    toc: document.getElementById("toc"),
+    tocRail: document.getElementById("tocRail"),
+    tocList: document.getElementById("tocList"),
+    btnToc: document.getElementById("btnToc"),
+    btnZoomOut: document.getElementById("btnZoomOut"),
+    btnZoomReset: document.getElementById("btnZoomReset"),
+    btnZoomIn: document.getElementById("btnZoomIn"),
   };
 
   // ---------- In-app updater ----------
@@ -390,6 +397,7 @@
       if (!state.activeBlock) {
         el.preview.classList.remove("is-empty");
         el.preview.innerHTML = previewMarkup(html);
+        refreshToc();
       }
       return true;
     } catch (err) {
@@ -414,6 +422,305 @@
       try { await shell.open(href); return; } catch (_) { /* fall through */ }
     }
     window.open(href, "_blank", "noopener,noreferrer");
+  }
+
+  // ---------- Zoom (document only; app chrome keeps its size) ----------
+  const ZOOM_KEY = "mdviewer.zoom";
+  const ZOOM_LEVELS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+  let zoomPercent = 100;
+  let zoomWheelDelta = 0;
+
+  // Engines disagree on whether getBoundingClientRect() inside a CSS-zoomed
+  // subtree is in viewport pixels (standard) or unzoomed pixels (older WebKit).
+  let rectsIgnoreZoom = null;
+
+  function detectRectZoom() {
+    const outer = document.createElement("div");
+    outer.style.cssText = "position:absolute;visibility:hidden;zoom:2";
+    const inner = document.createElement("div");
+    inner.style.cssText = "width:10px;height:10px";
+    outer.appendChild(inner);
+    document.body.appendChild(outer);
+    const ignores = inner.getBoundingClientRect().width < 15;
+    outer.remove();
+    return ignores;
+  }
+
+  // Top/bottom of an element inside the document, relative to the scroll area.
+  function offsetInMain(node) {
+    if (rectsIgnoreZoom === null) rectsIgnoreZoom = detectRectZoom();
+    const scale = rectsIgnoreZoom ? zoomPercent / 100 : 1;
+    const rect = node.getBoundingClientRect();
+    const mainTop = el.main.getBoundingClientRect().top;
+    return { top: rect.top * scale - mainTop, bottom: rect.bottom * scale - mainTop };
+  }
+
+  function applyZoom() {
+    el.app.style.setProperty("--doc-zoom", String(zoomPercent / 100));
+    el.btnZoomReset.textContent = `${zoomPercent}%`;
+    el.btnZoomOut.disabled = zoomPercent <= ZOOM_LEVELS[0];
+    el.btnZoomIn.disabled = zoomPercent >= ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
+  }
+
+  function setZoom(percent) {
+    if (!state.hasDocument || percent === zoomPercent) return;
+
+    // Keep whatever is at the top of the viewport in place while text reflows.
+    const sourceTop = el.sourceInput.scrollTop;
+    let anchor = null;
+    let before = null;
+    if (state.view === "preview" && el.main.scrollTop > 0) {
+      for (const child of el.preview.children) {
+        const box = offsetInMain(child);
+        if (box.bottom > 0 && box.bottom > box.top) {
+          anchor = child;
+          before = box;
+          break;
+        }
+      }
+    }
+
+    zoomPercent = percent;
+    applyZoom();
+    try { localStorage.setItem(ZOOM_KEY, String(percent)); } catch (_) { /* ignore */ }
+
+    if (anchor) {
+      const box = offsetInMain(anchor);
+      const growth = (box.bottom - box.top) / (before.bottom - before.top);
+      const wanted = before.top < 0 ? before.top * growth : before.top;
+      el.main.scrollTop += box.top - wanted;
+    }
+    if (state.view === "source") {
+      el.sourceInput.scrollTop = sourceTop;
+      syncSourceScroll();
+    }
+    if (state.activeBlock) autoGrowBlock(state.activeBlock);
+    scheduleTocActive();
+  }
+
+  function stepZoom(direction) {
+    const next = direction > 0
+      ? ZOOM_LEVELS.find((level) => level > zoomPercent)
+      : ZOOM_LEVELS.filter((level) => level < zoomPercent).pop();
+    if (next) setZoom(next);
+  }
+
+  function initZoom() {
+    let saved = NaN;
+    try { saved = Number(localStorage.getItem(ZOOM_KEY)); } catch (_) { /* ignore */ }
+    if (ZOOM_LEVELS.includes(saved)) zoomPercent = saved;
+    applyZoom();
+  }
+
+  function handleZoomWheel(e) {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    // Accumulate so trackpads don't race through every level.
+    const delta = e.deltaMode === 0 ? e.deltaY : e.deltaY * 33;
+    if (delta * zoomWheelDelta < 0) zoomWheelDelta = 0;
+    zoomWheelDelta += delta;
+    if (Math.abs(zoomWheelDelta) < 60) return;
+    stepZoom(zoomWheelDelta < 0 ? 1 : -1);
+    zoomWheelDelta = 0;
+  }
+
+  // ---------- Table of contents ----------
+  // Built from the rendered preview, which is kept current in both views, so
+  // headings and their source lines always come from the real Markdown parser.
+  const TOC_KEY = "mdviewer.toc";
+  const TOC_JUMP_OFFSET = 20;
+  const tocWide = window.matchMedia("(min-width: 1000px)");
+  let tocEnabled = true;
+  let tocOpen = false; // flyout visibility while tucked
+  let tocHoverTimer = null;
+  let tocItems = []; // { level, text, line, node }
+  let tocSignature = "";
+  let tocActive = -1;
+  let tocFrame = 0;
+  let tocPin = null; // keeps the clicked entry active when it can't reach the top
+
+  function collectHeadings() {
+    if (!state.hasDocument) return [];
+    const items = [];
+    for (const node of el.preview.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+      const pos = parseSourcepos(node.getAttribute("data-sourcepos"));
+      if (!pos) continue;
+      const copy = node.cloneNode(true);
+      copy.querySelectorAll(".footnote-ref").forEach((ref) => ref.remove());
+      const text = copy.textContent.replace(/\s+/g, " ").trim();
+      if (text) items.push({ level: Number(node.tagName[1]), text, line: pos.startLine, node });
+    }
+    return items;
+  }
+
+  function refreshToc() {
+    tocItems = collectHeadings();
+    const signature = JSON.stringify(tocItems.map((item) => [item.level, item.text]));
+    if (signature !== tocSignature) {
+      tocSignature = signature;
+      tocActive = -1;
+      const base = Math.min(...tocItems.map((item) => item.level));
+      el.tocList.innerHTML = tocItems.map((item, index) => {
+        const text = escapeHtml(item.text);
+        return `<li><button type="button" class="toc-item" data-index="${index}" style="--depth:${item.level - base}" title="${text}">${text}</button></li>`;
+      }).join("");
+    }
+    tocPin = null;
+    updateTocMode();
+    scheduleTocActive();
+  }
+
+  function updateTocMode() {
+    const available = tocItems.length > 0;
+    const mode = !available || !tocEnabled ? "hidden" : tocWide.matches ? "docked" : "tucked";
+    if (mode !== "tucked") tocOpen = false;
+    el.toc.dataset.mode = mode;
+    el.toc.classList.toggle("is-open", tocOpen);
+    el.tocRail.setAttribute("aria-expanded", String(tocOpen));
+    el.btnToc.disabled = !available;
+    el.btnToc.setAttribute("aria-pressed", String(available && tocEnabled));
+  }
+
+  function setTocOpen(open) {
+    clearTimeout(tocHoverTimer);
+    tocOpen = open;
+    updateTocMode();
+    if (tocOpen) revealTocActive();
+  }
+
+  function toggleToc() {
+    if (!tocItems.length) return;
+    tocEnabled = !tocEnabled;
+    try { localStorage.setItem(TOC_KEY, tocEnabled ? "on" : "off"); } catch (_) { /* ignore */ }
+    setTocOpen(tocEnabled); // in a narrow window, show what was just turned on
+  }
+
+  function sourceLineTop(line) {
+    const lines = el.sourceCode.children;
+    const node = lines[Math.min(line, lines.length) - 1];
+    return node ? node.offsetTop - lines[0].offsetTop : 0;
+  }
+
+  function tocScrollTop() {
+    return state.view === "source" ? el.sourceInput.scrollTop : el.main.scrollTop;
+  }
+
+  function scheduleTocActive() {
+    if (tocFrame) return;
+    tocFrame = requestAnimationFrame(() => {
+      tocFrame = 0;
+      updateTocActive();
+    });
+  }
+
+  function updateTocActive() {
+    if (!tocItems.length) return;
+    let active = 0;
+    if (tocPin && tocPin.view === state.view && Math.abs(tocPin.top - tocScrollTop()) < 2) {
+      active = tocPin.index;
+    } else {
+      tocPin = null;
+      const isSource = state.view === "source";
+      const limit = isSource ? el.sourceInput.scrollTop + 4 : TOC_JUMP_OFFSET + 4;
+      for (let i = 0; i < tocItems.length; i++) {
+        const { node, line } = tocItems[i];
+        if (!isSource && !node.getClientRects().length) continue; // being edited
+        const top = isSource ? sourceLineTop(line) : offsetInMain(node).top;
+        if (top > limit) break;
+        active = i;
+      }
+    }
+    if (active === tocActive) return;
+    tocActive = active;
+    el.tocList.querySelectorAll(".toc-item").forEach((btn, index) => {
+      if (index === active) btn.setAttribute("aria-current", "location");
+      else btn.removeAttribute("aria-current");
+    });
+    revealTocActive();
+  }
+
+  function revealTocActive() {
+    const btn = el.tocList.querySelector('[aria-current="location"]');
+    if (!btn) return;
+    const box = btn.getBoundingClientRect();
+    const list = el.tocList.getBoundingClientRect();
+    if (box.top < list.top) el.tocList.scrollTop += box.top - list.top - 8;
+    else if (box.bottom > list.bottom) el.tocList.scrollTop += box.bottom - list.bottom + 8;
+  }
+
+  async function jumpToHeading(index) {
+    const wanted = tocItems[index];
+    if (!wanted) return;
+    // Applying an open block edit re-renders and may shift the heading list.
+    await commitActiveBlock();
+    let target = -1;
+    tocItems.forEach((item, i) => {
+      if (item.text !== wanted.text || item.level !== wanted.level) return;
+      if (target < 0 || Math.abs(i - index) < Math.abs(target - index)) target = i;
+    });
+    if (target < 0) target = Math.min(index, tocItems.length - 1);
+    const item = tocItems[target];
+    if (!item) return;
+
+    if (tocOpen) setTocOpen(false);
+    if (state.view === "source") {
+      const lines = state.raw.split("\n");
+      const caret = lines.slice(0, item.line - 1).join("\n").length + (item.line > 1 ? 1 : 0);
+      el.sourceInput.focus({ preventScroll: true });
+      el.sourceInput.setSelectionRange(caret, caret);
+      el.sourceInput.scrollTop = sourceLineTop(item.line);
+      el.sourceInput.scrollLeft = 0;
+      syncSourceScroll();
+    } else {
+      el.main.scrollTop += offsetInMain(item.node).top - TOC_JUMP_OFFSET;
+    }
+    tocPin = { index: target, view: state.view, top: tocScrollTop() };
+    updateTocActive();
+  }
+
+  function initToc() {
+    try { tocEnabled = localStorage.getItem(TOC_KEY) !== "off"; } catch (_) { /* ignore */ }
+    updateTocMode();
+  }
+
+  function wireToc() {
+    el.btnToc.addEventListener("click", toggleToc);
+    tocWide.addEventListener("change", updateTocMode);
+    el.main.addEventListener("scroll", scheduleTocActive, { passive: true });
+    el.sourceInput.addEventListener("scroll", scheduleTocActive, { passive: true });
+    window.addEventListener("resize", scheduleTocActive);
+
+    // Keep focus in an open block editor: blurring it would re-render the list
+    // between mousedown and click, and the click would be lost.
+    el.toc.addEventListener("mousedown", (e) => e.preventDefault());
+    el.tocList.addEventListener("click", (e) => {
+      const btn = e.target instanceof Element ? e.target.closest(".toc-item") : null;
+      if (btn) jumpToHeading(Number(btn.dataset.index));
+    });
+
+    el.tocRail.addEventListener("click", (e) => {
+      setTocOpen(true);
+      if (e.detail === 0) { // opened from the keyboard
+        const first = el.tocList.querySelector('[aria-current="location"], .toc-item');
+        if (first) first.focus();
+      }
+    });
+    el.toc.addEventListener("mouseenter", () => {
+      clearTimeout(tocHoverTimer);
+      if (el.toc.dataset.mode === "tucked" && !tocOpen) {
+        tocHoverTimer = setTimeout(() => setTocOpen(true), 120);
+      }
+    });
+    el.toc.addEventListener("mouseleave", () => {
+      clearTimeout(tocHoverTimer);
+      if (tocOpen) tocHoverTimer = setTimeout(() => setTocOpen(false), 250);
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (tocOpen && !el.toc.contains(e.target) && !el.btnToc.contains(e.target)) setTocOpen(false);
+    });
+    el.toc.addEventListener("focusout", (e) => {
+      if (tocOpen && e.relatedTarget && !el.toc.contains(e.relatedTarget)) setTocOpen(false);
+    });
   }
 
   // ---------- Document lifecycle ----------
@@ -490,6 +797,7 @@
 
     el.preview.classList.remove("is-empty");
     el.preview.innerHTML = previewMarkup(state.html);
+    refreshToc();
     el.sourceInput.value = state.raw;
     el.sourceCode.innerHTML = highlightMarkdownSource(state.raw);
     el.sourceInput.scrollTop = 0;
@@ -517,6 +825,7 @@
     el.sourceStats.textContent = "";
     el.preview.classList.add("is-empty");
     el.preview.innerHTML = welcomeMarkup();
+    refreshToc();
     updateDirtyUi();
     setView("preview", { force: true, focus: false });
     setStatus("Ready", "ok");
@@ -535,6 +844,7 @@
     el.sourceStats.textContent = "";
     el.preview.classList.add("is-empty");
     el.preview.innerHTML = errorMarkup(message, detail);
+    refreshToc();
     updateDirtyUi();
     setView("preview", { force: true, focus: false });
     setStatus("Error", "error");
@@ -563,6 +873,8 @@
     if (focus && !isPreview && state.hasDocument) {
       el.sourceInput.focus();
     }
+    el.app.classList.toggle("has-document", state.hasDocument);
+    scheduleTocActive();
   }
 
   // ---------- Open / load ----------
@@ -1005,7 +1317,7 @@
     }
 
     const index = Array.prototype.indexOf.call(el.preview.children, editor.wrapper);
-    const anchorTop = editor.wrapper.getBoundingClientRect().top - el.main.getBoundingClientRect().top;
+    const anchorTop = offsetInMain(editor.wrapper).top;
 
     editor.wrapper.remove();
     blockEl.classList.remove("hidden");
@@ -1022,7 +1334,7 @@
       const children = el.preview.children;
       const anchor = children[Math.min(index, children.length - 1)];
       if (anchor) {
-        const nowTop = anchor.getBoundingClientRect().top - el.main.getBoundingClientRect().top;
+        const nowTop = offsetInMain(anchor).top;
         el.main.scrollTop += nowTop - anchorTop;
       }
       setStatus(state.view === "source" ? "Source" : "Preview", "ok");
@@ -1281,6 +1593,11 @@
     el.btnPreview.addEventListener("click", () => setView("preview", { focus: false }));
     el.btnSource.addEventListener("click", () => setView("source", { focus: true }));
     el.btnCopy.addEventListener("click", copySource);
+    el.btnZoomOut.addEventListener("click", () => stepZoom(-1));
+    el.btnZoomIn.addEventListener("click", () => stepZoom(1));
+    el.btnZoomReset.addEventListener("click", () => setZoom(100));
+    window.addEventListener("wheel", handleZoomWheel, { passive: false });
+    wireToc();
     if (updateUi.install) updateUi.install.addEventListener("click", installUpdate);
     if (updateUi.later) updateUi.later.addEventListener("click", hideUpdateBanner);
 
@@ -1321,6 +1638,24 @@
       if (mod && e.key === "2") {
         e.preventDefault();
         setView("source", { focus: true });
+        return;
+      }
+      if (mod && !e.altKey && ["+", "=", "-", "_", "0"].includes(e.key)) {
+        e.preventDefault();
+        if (e.key === "0") setZoom(100);
+        else stepZoom(e.key === "+" || e.key === "=" ? 1 : -1);
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && (e.key || "").toLowerCase() === "o") {
+        e.preventDefault();
+        toggleToc();
+        return;
+      }
+      if (e.key === "Escape" && tocOpen) {
+        e.preventDefault();
+        const hadFocus = el.toc.contains(document.activeElement);
+        setTocOpen(false);
+        if (hadFocus) el.tocRail.focus();
         return;
       }
       if (hasTauri()) return; // native menu accelerators handle file commands
@@ -1390,6 +1725,8 @@
   // ---------- Init ----------
   async function init() {
     initTheme();
+    initZoom();
+    initToc();
     wireUi();
     setView("preview", { force: true, focus: false });
     showEmpty();
